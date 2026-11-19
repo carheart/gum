@@ -413,4 +413,6 @@ This fork adds one secret-store backend and one selector; nothing else differs f
 `GUM_KEYRING_BACKEND` unset keeps the OS keychain. `GUM_KEYRING_BACKEND=keys` with
 `GUM_KEYS_APP=<app id>` stores every secret in the AI Wiki Keys app by running `keys get|set|remove <app>/<name>`
 (value on stdin only, chunked and encoded to fit Keys' 1024-character values). Any other value is an error, never a
-fallback. Code: `apps/gum/internal/auth/keys_backend.go`, selector in `keyring.go`.
+fallback. `GUM_KEYS_BIN` (optional) is the absolute path of the `keys` launcher; when set it must be an absolute
+path to an executable file or every keys call fails with `AUTH_KEYCHAIN_UNAVAILABLE` (no PATH fallback); unset, `keys`
+is looked up on PATH. Code: `apps/gum/internal/auth/keys_backend.go`, selector in `keyring.go`.

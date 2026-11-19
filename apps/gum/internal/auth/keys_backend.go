@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -29,7 +30,8 @@ import (
 type KeysKeyring struct {
 	app  string
 	mode keyringMode
-	// bin is the executable name, resolved through the inherited PATH only.
+	// bin is the executable name, resolved through the inherited PATH unless
+	// GUM_KEYS_BIN names an absolute path.
 	bin string
 }
 
@@ -81,12 +83,39 @@ func keysUnavailable(op string, cause error) *AuthError {
 	}
 }
 
+// KeysBinEnv names the absolute path of the keys launcher. When set it is used
+// as is (no PATH lookup, no fallback); when unset `keys` is looked up on PATH.
+const KeysBinEnv = "GUM_KEYS_BIN"
+
+// resolveBin returns the keys executable: GUM_KEYS_BIN when set (it must be an
+// absolute path to an existing executable regular file), else a PATH lookup.
+func (k *KeysKeyring) resolveBin() (string, error) {
+	if v, set := os.LookupEnv(KeysBinEnv); set && v != "" {
+		if !filepath.IsAbs(v) {
+			return "", fmt.Errorf("%s must be an absolute path", KeysBinEnv)
+		}
+		fi, err := os.Stat(v)
+		if err != nil {
+			return "", fmt.Errorf("%s does not name an existing file", KeysBinEnv)
+		}
+		if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o111 == 0 {
+			return "", fmt.Errorf("%s must name an executable regular file", KeysBinEnv)
+		}
+		return v, nil
+	}
+	path, err := exec.LookPath(k.bin)
+	if err != nil {
+		return "", errors.New("keys CLI not found on PATH")
+	}
+	return path, nil
+}
+
 // run executes one keys call. stdin is the secret for set, else empty. It
 // returns stdout and the exit code (-1 when the process did not run).
 func (k *KeysKeyring) run(op string, stdin string, args ...string) (string, int, error) {
-	path, err := exec.LookPath(k.bin)
+	path, err := k.resolveBin()
 	if err != nil {
-		return "", -1, keysUnavailable(op, errors.New("keys CLI not found on PATH"))
+		return "", -1, keysUnavailable(op, err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), k.mode.bound())
 	defer cancel()

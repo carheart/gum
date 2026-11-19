@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -163,4 +165,42 @@ func TestUseOAuthClientEmptySecretStdinClearsSecret(t *testing.T) {
 	if stored.ClientSecret != "" {
 		t.Errorf("ClientSecret = %q; an explicit empty --secret-stdin must clear it", stored.ClientSecret)
 	}
+}
+
+// TestAuthUseOAuthClientMessageNamesTheSelectedStore pins that the success
+// line does not claim the OS keychain when the Keys backend stored the client.
+func TestAuthUseOAuthClientMessageNamesTheSelectedStore(t *testing.T) {
+	run := func(t *testing.T) string {
+		cmd := newAuthUseOAuthClientCmd()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"--client-id", "999.apps.googleusercontent.com"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("Execute: %v; %q", err, out.String())
+		}
+		return out.String()
+	}
+	t.Run("os keychain", func(t *testing.T) {
+		keyringlib.MockInit()
+		t.Cleanup(keyringlib.MockInit)
+		t.Setenv(auth.KeyringBackendEnv, "")
+		if got := run(t); !strings.Contains(got, "stored OAuth client in OS keychain") {
+			t.Errorf("got %q", got)
+		}
+	})
+	t.Run("keys backend", func(t *testing.T) {
+		dir := t.TempDir()
+		stub := filepath.Join(dir, "keys")
+		script := "#!/bin/sh\ncase \"$1\" in get) exit 3;; set) cat >/dev/null;; remove) exit 3;; esac\n"
+		if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(auth.KeyringBackendEnv, "keys")
+		t.Setenv(auth.KeysAppEnv, "app-a")
+		t.Setenv(auth.KeysBinEnv, stub)
+		got := run(t)
+		if strings.Contains(got, "OS keychain") || !strings.Contains(got, "stored OAuth client in the AI Wiki Keys store") {
+			t.Errorf("got %q", got)
+		}
+	})
 }

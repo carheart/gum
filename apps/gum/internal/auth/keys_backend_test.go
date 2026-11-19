@@ -440,3 +440,87 @@ func TestDefaultConstructorsUseTheSelector(t *testing.T) {
 		t.Error("CompositeResolver.keyring() default bypasses the selector")
 	}
 }
+
+func TestKeysBinEnv(t *testing.T) {
+	setStub := func(t *testing.T) (*keysStub, string) {
+		s := newKeysStub(t)
+		return s, filepath.Join(s.dir, "bin", "keys")
+	}
+	t.Run("absolute path is the binary that runs, PATH is not used", func(t *testing.T) {
+		s, bin := setStub(t)
+		// a second stub that records its own use; PATH is emptied of keys.
+		other := filepath.Join(t.TempDir(), "mykeys")
+		body := strings.Replace(keysStubScript, "D=\"$KEYS_STUB_DIR\"", "D=\"$KEYS_STUB_DIR\"\necho used >> \"$D/bin-used.log\"", 1)
+		if err := os.WriteFile(other, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_ = bin
+		os.Remove(bin)
+		t.Setenv(KeysBinEnv, other)
+		if err := testKeys("app-a").Set("gum.k", "secretvalue123"); err != nil {
+			t.Fatal(err)
+		}
+		if s.read(t, "bin-used.log") == "" {
+			t.Fatal("GUM_KEYS_BIN binary was not the one run")
+		}
+		if got, _ := testKeys("app-a").Get("gum.k"); got != "secretvalue123" {
+			t.Fatal("round trip failed")
+		}
+	})
+	refused := map[string]func(t *testing.T, s *keysStub) string{
+		"relative path to an existing executable": func(t *testing.T, s *keysStub) string {
+			t.Chdir(s.dir)
+			return "bin/keys"
+		},
+		"missing file": func(t *testing.T, s *keysStub) string { return filepath.Join(s.dir, "nope") },
+		"directory":    func(t *testing.T, s *keysStub) string { return filepath.Join(s.dir, "bin") },
+		"not executable": func(t *testing.T, s *keysStub) string {
+			p := filepath.Join(s.dir, "plain")
+			if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return p
+		},
+	}
+	for name, mk := range refused {
+		t.Run(name+" is refused with no PATH fallback", func(t *testing.T) {
+			s := newKeysStub(t) // a working keys is on PATH: it must not be used
+			t.Setenv(KeysBinEnv, mk(t, s))
+			_, err := testKeys("app-a").Get("gum.k")
+			var ae *AuthError
+			if !errors.As(err, &ae) || ae.Code != "AUTH_KEYCHAIN_UNAVAILABLE" || !strings.Contains(ae.Error()+ae.HumanRemediation, KeysBinEnv) {
+				t.Fatalf("got %v", err)
+			}
+			if s.read(t, "argv.log") != "" {
+				t.Fatal("keys on PATH was run despite a bad GUM_KEYS_BIN")
+			}
+		})
+	}
+	t.Run("unset keeps the PATH lookup", func(t *testing.T) {
+		s := newKeysStub(t)
+		t.Setenv(KeysBinEnv, "")
+		os.Unsetenv(KeysBinEnv)
+		if err := testKeys("app-a").Set("gum.k", "secretvalue123"); err != nil {
+			t.Fatal(err)
+		}
+		if s.read(t, "argv.log") == "" {
+			t.Fatal("PATH keys not run")
+		}
+	})
+	t.Run("secret stays on stdin when GUM_KEYS_BIN is set", func(t *testing.T) {
+		s, bin := setStub(t)
+		t.Setenv(KeysBinEnv, bin)
+		t.Setenv("KEYS_STUB_RECORD_ENV", "1")
+		secret := "PLANTED" + randPrintable(40, 33)
+		if err := testKeys("app-a").Set("gum.k", secret); err != nil {
+			t.Fatal(err)
+		}
+		enc := base64.RawURLEncoding.EncodeToString([]byte(secret))
+		for _, f := range []string{"argv.log", "env.log"} {
+			b := s.read(t, f)
+			if b == "" || strings.Contains(b, secret) || strings.Contains(b, enc[:30]) {
+				t.Fatalf("%s empty or leaks the secret", f)
+			}
+		}
+	})
+}

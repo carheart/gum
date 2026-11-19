@@ -91,7 +91,7 @@ func newAuthUseOAuthClientCmd() *cobra.Command {
 			if err := auth.StoreByoClient(kb, profile, auth.ByoClient{ClientID: clientID, ClientSecret: secret}); err != nil {
 				return fmt.Errorf("gum auth use-oauth-client: %w", err)
 			}
-			_, _ = fmt.Fprintf(out, "gum auth use-oauth-client: stored OAuth client in OS keychain under profile %q.\n", profile)
+			_, _ = fmt.Fprintf(out, "gum auth use-oauth-client: stored OAuth client in %s under profile %q.\n", keyringStoreLabel(kb), profile)
 			switch {
 			case keptSecret:
 				_, _ = fmt.Fprintln(out, "(kept the client secret already stored for this client id; pass an empty --secret-stdin to clear it)")
@@ -106,6 +106,14 @@ func newAuthUseOAuthClientCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&secretStdin, "secret-stdin", false, "Read the client secret from stdin (kept out of shell history)")
 	cmd.Flags().StringVar(&secretFile, "secret-file", "", "Read the client secret from this file")
 	return cmd
+}
+
+// keyringStoreLabel names the store a backend writes to, for messages.
+func keyringStoreLabel(kb auth.KeyringBackend) string {
+	if _, ok := kb.(*auth.KeysKeyring); ok {
+		return "the AI Wiki Keys store"
+	}
+	return "OS keychain"
 }
 
 // readClientSecret returns the OAuth client secret from --secret-file or
