@@ -77,7 +77,7 @@ var errDoctorUnhealthy = errors.New("doctor: one or more subsystems unhealthy")
 var doctorKeyringTimeout = 2 * time.Second
 
 var doctorKeyringFactory = func() auth.KeyringBackend {
-	return auth.NewOSKeyring()
+	return auth.NewKeyring()
 }
 
 // doctorReport is the aggregate envelope `gum doctor --format=json` writes.

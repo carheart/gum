@@ -101,7 +101,7 @@ type PluginSetupOptions struct {
 	// InstallRoot overrides the default plugin install directory.
 	// Tests set this to the tempdir where the fake plugin manifest was written.
 	InstallRoot string
-	// Keyring overrides the OS keychain backend (nil → auth.NewOSKeyring()).
+	// Keyring overrides the OS keychain backend (nil → auth.NewKeyring()).
 	Keyring auth.KeyringBackend
 	// In is the reader for credential input (nil → os.Stdin).
 	In interface{ Read([]byte) (int, error) }
@@ -521,7 +521,7 @@ func defaultPluginsHost(profile, profileDir string) pluginsHostInterface {
 		// PluginCredentialKey(profile, plugin, alias). Without a keyring the
 		// spawn env carries no stored credential and every plugin that needs
 		// one fails its first upstream call (gum-yq50).
-		cfg.Keyring = auth.NewOSKeyring()
+		cfg.Keyring = auth.NewKeyring()
 		// §7: the same forwarded Google token a dispatched call would get, so
 		// `gum plugin run` reproduces the real spawn rather than a weaker one.
 		cfg.TokenResolver = newGoogleTokenForwarder(profile)

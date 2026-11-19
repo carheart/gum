@@ -36,7 +36,7 @@ func newScopeUpgradeLogin(profile string, stderr io.Writer) dispatch.ScopeUpgrad
 		mu.Lock()
 		defer mu.Unlock()
 
-		kb := auth.NewOSKeyring()
+		kb := auth.NewKeyring()
 		client, ok, err := auth.LoadByoClient(kb, profile)
 		if err != nil {
 			return dispatch.ScopeUpgradeGrant{}, fmt.Errorf("read the registered OAuth client: %w", err)

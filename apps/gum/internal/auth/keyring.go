@@ -243,3 +243,56 @@ func keychainHumanHint(err error) string {
 // Compile-time check that OSKeyring satisfies the KeyringBackend interface
 // consumed by ByoOAuth and the (future) gum_oauth flow.
 var _ KeyringBackend = (*OSKeyring)(nil)
+
+// Backend selection (fork addition). One selector decides which store every
+// production construction site uses, so no call site can bypass it.
+const (
+	// KeyringBackendEnv selects the secret store. Unset: the OS keychain
+	// (upstream behaviour). "keys": the AI Wiki Keys app through its CLI.
+	// Any other value is a named error, never a silent fallback.
+	KeyringBackendEnv = "GUM_KEYRING_BACKEND"
+	// KeysAppEnv names the Keys app id that owns gum's secrets. Required with
+	// GUM_KEYRING_BACKEND=keys.
+	KeysAppEnv = "GUM_KEYS_APP"
+)
+
+// selectKeyring returns the backend chosen by the environment for a call in
+// the given mode. A bad setting returns an error and no backend.
+func selectKeyring(mode keyringMode) (KeyringBackend, error) {
+	switch v := os.Getenv(KeyringBackendEnv); v {
+	case "":
+		return &OSKeyring{mode: mode}, nil
+	case "keys":
+		app := os.Getenv(KeysAppEnv)
+		if app == "" {
+			return nil, fmt.Errorf("AUTH_KEYCHAIN_UNAVAILABLE: %s=keys requires %s (the Keys app id)", KeyringBackendEnv, KeysAppEnv)
+		}
+		return newKeysKeyring(app, mode), nil
+	default:
+		return nil, fmt.Errorf("AUTH_KEYCHAIN_UNAVAILABLE: unknown %s value %q (supported: unset, keys)", KeyringBackendEnv, v)
+	}
+}
+
+// NewKeyring is the production selector for a call the user asked for. Every
+// production site uses it instead of NewOSKeyring. A bad setting yields a
+// backend whose every call fails with the named error: it never falls back to
+// the OS keychain.
+func NewKeyring() KeyringBackend { return mustKeyring(selectKeyring(keyringInteractive)) }
+
+// NewBestEffortKeyring is the selector for a read gum makes on its own behalf
+// (short bound, never latches).
+func NewBestEffortKeyring() KeyringBackend { return mustKeyring(selectKeyring(keyringBestEffort)) }
+
+func mustKeyring(kb KeyringBackend, err error) KeyringBackend {
+	if err != nil {
+		return failedKeyring{err: err}
+	}
+	return kb
+}
+
+// failedKeyring reports a backend misconfiguration on every call.
+type failedKeyring struct{ err error }
+
+func (f failedKeyring) Get(string) (string, error) { return "", f.err }
+func (f failedKeyring) Set(string, string) error   { return f.err }
+func (f failedKeyring) Delete(string) error        { return f.err }

@@ -406,3 +406,11 @@ See [SECURITY.md](SECURITY.md).
 ## License
 
 gum is licensed under the MIT License. See [LICENSE](LICENSE).
+
+## Fork note: Keys keyring backend
+
+This fork adds one secret-store backend and one selector; nothing else differs from upstream.
+`GUM_KEYRING_BACKEND` unset keeps the OS keychain. `GUM_KEYRING_BACKEND=keys` with
+`GUM_KEYS_APP=<app id>` stores every secret in the AI Wiki Keys app by running `keys get|set|remove <app>/<name>`
+(value on stdin only, chunked and encoded to fit Keys' 1024-character values). Any other value is an error, never a
+fallback. Code: `apps/gum/internal/auth/keys_backend.go`, selector in `keyring.go`.

@@ -29,7 +29,7 @@ type SetupOptions struct {
 	// InstallRoot is the directory where plugins are installed. Defaults to
 	// ~/.local/share/gum/plugins. Tests override to a tempdir.
 	InstallRoot string
-	// Keyring is the backend used to persist secrets. Defaults to auth.NewOSKeyring().
+	// Keyring is the backend used to persist secrets. Defaults to auth.NewKeyring().
 	Keyring auth.KeyringBackend
 	// In is the reader for user input (secret values). Defaults to os.Stdin.
 	In io.Reader
@@ -70,7 +70,7 @@ func SetupCredentials(ctx context.Context, pluginID string, opts SetupOptions) e
 		return fmt.Errorf("plugin setup: profile is required")
 	}
 	if opts.Keyring == nil {
-		opts.Keyring = auth.NewOSKeyring()
+		opts.Keyring = auth.NewKeyring()
 	}
 	installRoot := opts.InstallRoot
 	if installRoot == "" {

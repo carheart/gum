@@ -56,7 +56,7 @@ func maybeJITLogin(cmd *cobra.Command, opID, variantID string, derr error) bool 
 	if !jitStdinInteractive(cmd) {
 		return false
 	}
-	client, ok, err := auth.LoadByoClient(auth.NewOSKeyring(), resolveProfileFlag(cmd))
+	client, ok, err := auth.LoadByoClient(auth.NewKeyring(), resolveProfileFlag(cmd))
 	if err != nil || !ok {
 		// No client (or unreadable keychain): the structured error already
 		// points the operator at `gum auth use-oauth-client`.

@@ -73,7 +73,7 @@ func runCanary(cmd *cobra.Command, pluginID string, live bool) error {
 	// to spawn with the same credentials a real call gets: the profile keychain
 	// entries `gum plugin setup` wrote.
 	cfg := plugins.HostConfig{
-		Profile: profile, Keyring: auth.NewOSKeyring(),
+		Profile: profile, Keyring: auth.NewKeyring(),
 		// Same reason: a compound plugin whose canary ran without the §7
 		// token would clear the gate and then fail every real call.
 		TokenResolver: newGoogleTokenForwarder(profile),

@@ -42,7 +42,7 @@ func newLogoutCmd(use, short string) *cobra.Command {
 // logout is idempotent (running it when already logged out is safe).
 func runLogout(cmd *cobra.Command, forgetClient bool) error {
 	profile := resolveProfileFlag(cmd)
-	res, err := auth.Logout(cmd.Context(), auth.NewOSKeyring(), profile, forgetClient)
+	res, err := auth.Logout(cmd.Context(), auth.NewKeyring(), profile, forgetClient)
 	if err != nil {
 		return fmt.Errorf("gum logout: %w", err)
 	}

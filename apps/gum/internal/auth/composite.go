@@ -21,7 +21,7 @@ type CompositeResolver struct {
 	ADC    Resolver // optional; resolves adc
 	APIKey Resolver // optional; resolves api_key (reads GUM_API_KEY in default wiring)
 	// Keyring is the backend the byo_oauth path reads the registered OAuth
-	// client from. Nil falls back to the OS keychain (NewOSKeyring).
+	// client from. Nil falls back to the selected keychain (NewKeyring).
 	Keyring KeyringBackend
 	// Profile names the credential profile for the byo_oauth client lookup.
 	// Empty falls back to DefaultAPIKeyProfile.
@@ -48,7 +48,7 @@ func NewDefaultCompositeResolver() *CompositeResolver {
 		ADC:      NewLiveADCResolver(),
 		APIKey:   NewAPIKeyResolver(),
 		GumOAuth: NewGumOAuth(),
-		Keyring:  NewOSKeyring(),
+		Keyring:  NewKeyring(),
 		Profile:  DefaultAPIKeyProfile,
 	}
 	// SA wiring is opt-in: a bogus GUM_SERVICE_ACCOUNT_KEY must not crash
@@ -66,7 +66,7 @@ func (c *CompositeResolver) keyring() KeyringBackend {
 	if c.Keyring != nil {
 		return c.Keyring
 	}
-	return NewOSKeyring()
+	return NewKeyring()
 }
 
 // profile returns the configured credential profile, defaulting to "default".

@@ -75,7 +75,7 @@ type APIKeyResolver struct {
 	Lookup func() string
 
 	// Keyring backs the keyring lookup branch. nil means env-var only
-	// (CI/automation default). The CLI sets this to NewOSKeyring() and
+	// (CI/automation default). The CLI sets this to NewKeyring() and
 	// tests can inject a keyring.MockInit()-backed value.
 	Keyring KeyringBackend
 	// Profile scopes the keyring entry (gum.api_key.<profile>).
@@ -86,7 +86,7 @@ type APIKeyResolver struct {
 // for the active profile and falls back to the GUM_API_KEY env var.
 func NewAPIKeyResolver() *APIKeyResolver {
 	r := &APIKeyResolver{
-		Keyring: NewOSKeyring(),
+		Keyring: NewKeyring(),
 		Profile: DefaultAPIKeyProfile,
 	}
 	r.Lookup = r.defaultLookup

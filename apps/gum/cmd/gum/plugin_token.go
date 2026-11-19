@@ -78,7 +78,7 @@ func (f googleTokenForwarder) ResolveGoogleToken(ctx context.Context) (plugins.G
 // forwardingGrantedScopes reads the stored grant with the short Keychain bound.
 // Read failures stay distinct from a profile that has never authorized scopes.
 var forwardingGrantedScopes = func(profile string) ([]string, error) {
-	scopes, err := auth.GrantedScopes(auth.NewBestEffortOSKeyring(), profile)
+	scopes, err := auth.GrantedScopes(auth.NewBestEffortKeyring(), profile)
 	return auth.ExpandGrantedScopes(scopes), err
 }
 
@@ -87,7 +87,7 @@ var forwardingGrantedScopes = func(profile string) ([]string, error) {
 // registered, ADC otherwise. It is a var so a test can forward a token it
 // controls without a keychain.
 var newForwardingAuthResolver = func(profile string, scopes []string) (auth.Resolver, error) {
-	client, ok, err := auth.LoadByoClient(auth.NewOSKeyring(), profile)
+	client, ok, err := auth.LoadByoClient(auth.NewKeyring(), profile)
 	if err != nil {
 		return nil, fmt.Errorf("plugin token forwarding: read OAuth client from keychain: %w", err)
 	}

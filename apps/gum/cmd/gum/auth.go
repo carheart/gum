@@ -69,7 +69,7 @@ func newAuthUseOAuthClientCmd() *cobra.Command {
 			// resolver instead of a shadowing local flag.
 			profile = resolveProfileFlag(cmd)
 			out := cmd.OutOrStdout()
-			kb := auth.NewOSKeyring()
+			kb := auth.NewKeyring()
 
 			// Re-registering the same client id without a secret flag keeps the
 			// stored secret. Google's token endpoint requires it for a
@@ -243,7 +243,7 @@ func newAuthUseAPIKeyCmd() *cobra.Command {
 			// resolver instead of a shadowing local flag.
 			profile = resolveProfileFlag(cmd)
 			out := cmd.OutOrStdout()
-			if serr := auth.StoreAPIKey(auth.NewOSKeyring(), profile, key); serr != nil {
+			if serr := auth.StoreAPIKey(auth.NewKeyring(), profile, key); serr != nil {
 				// Only a platform with no keychain backend gets the soft
 				// fallback. Every other fault (locked keychain, denied write)
 				// is a real failure: returning nil there told a script that
@@ -332,7 +332,7 @@ func newAuthUseAdsDeveloperTokenCmd() *cobra.Command {
 			// resolver instead of a shadowing local flag.
 			profile = resolveProfileFlag(cmd)
 			out := cmd.OutOrStdout()
-			if serr := auth.StoreDeveloperToken(auth.NewOSKeyring(), profile, tok); serr != nil {
+			if serr := auth.StoreDeveloperToken(auth.NewKeyring(), profile, tok); serr != nil {
 				// Soft fallback only when the platform has no keychain at all
 				// (see use-api-key above); any other fault exits non-zero.
 				if !errors.Is(serr, auth.ErrKeychainUnsupported) {
@@ -472,7 +472,7 @@ func authProbeResolver(cmd *cobra.Command, scopesFlag []string, strategyFlag str
 
 func authProbeByoResolver(cmd *cobra.Command, scopes []string) (auth.Resolver, bool, error) {
 	profile := resolveProfileFlag(cmd)
-	client, ok, err := auth.LoadByoClient(auth.NewOSKeyring(), profile)
+	client, ok, err := auth.LoadByoClient(auth.NewKeyring(), profile)
 	if err != nil {
 		return nil, false, fmt.Errorf("gum auth probe: read OAuth client from keychain: %w", err)
 	}
@@ -534,7 +534,7 @@ func newLoginCmd(use, short string) *cobra.Command {
 // client is configured the operator is pointed at `gum auth use-oauth-client`.
 func runLogin(cmd *cobra.Command, explicitScopes, services []string, allScopes, noBrowser, switchAccount bool) error {
 	profile := resolveProfileFlag(cmd)
-	client, ok, err := auth.LoadByoClient(auth.NewOSKeyring(), profile)
+	client, ok, err := auth.LoadByoClient(auth.NewKeyring(), profile)
 	if err != nil {
 		return fmt.Errorf("gum login: read OAuth client from keychain: %w", err)
 	}

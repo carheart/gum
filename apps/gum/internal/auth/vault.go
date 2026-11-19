@@ -18,7 +18,7 @@ type CredentialVault struct {
 	kb KeyringBackend
 }
 
-// NewCredentialVault wraps kb. Pass NewOSKeyring() in production, or an
+// NewCredentialVault wraps kb. Pass NewKeyring() in production, or an
 // in-memory backend in tests.
 func NewCredentialVault(kb KeyringBackend) *CredentialVault {
 	return &CredentialVault{kb: kb}
@@ -26,7 +26,7 @@ func NewCredentialVault(kb KeyringBackend) *CredentialVault {
 
 // NewDefaultCredentialVault returns a vault backed by the OS keychain.
 func NewDefaultCredentialVault() *CredentialVault {
-	return &CredentialVault{kb: NewOSKeyring()}
+	return &CredentialVault{kb: NewKeyring()}
 }
 
 // vaultKey computes the canonical keyring key for (strategy, subject, scopes).
@@ -161,5 +161,5 @@ func joinIndex(keys []string) string {
 // CLI to construct a production-ready BYO resolver once the user has
 // provided ClientID + ClientSecret + Scopes via `gum auth use-oauth-client`.
 func NewDefaultByoOAuth(cfg ByoOAuthConfig) *ByoOAuth {
-	return NewByoOAuth(cfg, NewOSKeyring())
+	return NewByoOAuth(cfg, NewKeyring())
 }

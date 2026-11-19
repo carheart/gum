@@ -406,7 +406,7 @@ func defaultAdapters(profile string) (map[string]dispatch.Adapter, *adapters.Cod
 		// setup` stored for this profile (§8.2); without them a plugin that
 		// declares needs_user_creds spawns unconfigured (gum-yq50).
 		cfg := plugins.HostConfig{
-			Profile: profile, Keyring: auth.NewOSKeyring(),
+			Profile: profile, Keyring: auth.NewKeyring(),
 			// §7: a compound plugin calls Google as the user, so the host
 			// hands it the live access token and records the handover.
 			TokenResolver: newGoogleTokenForwarder(profile),
@@ -438,7 +438,7 @@ func defaultAdapters(profile string) (map[string]dispatch.Adapter, *adapters.Cod
 		gadsProfile = name.String()
 	}
 	gads := googleads.NewAdapter(func() string {
-		return auth.LookupDeveloperToken(auth.NewOSKeyring(), gadsProfile)
+		return auth.LookupDeveloperToken(auth.NewKeyring(), gadsProfile)
 	})
 	return map[string]dispatch.Adapter{
 		"code.risor":                                 cr,
@@ -692,7 +692,7 @@ func newDefaultDispatcherWithCloserAndScopeLoading(profile string, buffered, loa
 	cfg := newDispatcherConfigForProfile(scopeProfile, profileName, profileDataDir, authResolver, nil)
 	if loadProfileScopes {
 		cfg.Policy.LoadScopes = func() ([]string, error) {
-			scopes, err := auth.GrantedScopes(auth.NewBestEffortOSKeyring(), scopeProfile)
+			scopes, err := auth.GrantedScopes(auth.NewBestEffortKeyring(), scopeProfile)
 			return auth.ExpandGrantedScopes(scopes), err
 		}
 	}
