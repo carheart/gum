@@ -9,8 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The stub `keys` stands in for the real CLI (no network, no real store). It
@@ -22,6 +24,7 @@ D="$KEYS_STUB_DIR"
 echo "$*" >> "$D/argv.log"
 [ -n "$KEYS_STUB_RECORD_ENV" ] && env >> "$D/env.log"
 f="$D/store/$(printf %s "$2" | tr / _)"
+[ -n "$KEYS_STUB_LEAK_HOME" ] && echo leak > "$HOME/leaked"
 printf %s "$2" | grep -Eq '^[a-z][a-z0-9-]{0,40}/[a-z][a-z0-9_-]{0,40}$' || exit 1
 case "$1" in
 get)
@@ -31,14 +34,19 @@ get)
   cat "$f" ;;
 set)
   [ -n "$KEYS_STUB_FAIL" ] && exit "$KEYS_STUB_FAIL"
+  [ -n "$KEYS_STUB_SET_FAIL_ID" ] && [ "$2" = "$KEYS_STUB_SET_FAIL_ID" ] && exit 5
   cat > "$D/in.tmp"
+  [ -n "$KEYS_STUB_LEAK_ARGV" ] && cat "$D/in.tmp" >> "$D/argv.log"
   [ -n "$KEYS_STUB_RECORD_ENV" ] && { cat "$D/in.tmp"; echo; } >> "$D/stdin.log"
-  LC_ALL=C grep -Eq '^[!-~]{8,1024}$' "$D/in.tmp" || exit 1
+  # length via wc: a {8,1024} regex is very slow in some grep builds
+  n=$(wc -c < "$D/in.tmp")
+  { LC_ALL=C grep -Eq '^[!-~]+$' "$D/in.tmp" && [ "$n" -ge 8 ] && [ "$n" -le 1024 ]; } || exit 1
   if [ -f "$f" ] && [ "$3" != "--replace" ]; then exit 4; fi
   mv "$D/in.tmp" "$f"
   echo "SET $2" >> "$D/order.log" ;;
 remove)
   [ -f "$f" ] || exit 3
+  [ -n "$KEYS_STUB_REMOVE_FAIL" ] && exit "$KEYS_STUB_REMOVE_FAIL"
   rm "$f" ;;
 *) exit 1 ;;
 esac
@@ -48,6 +56,9 @@ type keysStub struct{ dir string }
 
 func newKeysStub(t *testing.T) *keysStub {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the keys stub is a POSIX sh script; the Keys CLI contract is proven by the live probe")
+	}
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")
 	for _, d := range []string{bin, filepath.Join(dir, "store")} {
@@ -60,6 +71,10 @@ func newKeysStub(t *testing.T) *keysStub {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("KEYS_STUB_DIR", dir)
+	// One deadline covers a whole Get/Set/Delete and a shell-stub call is slow
+	// (a 32-chunk Set is 34 calls): give ordinary tests room. Timeout tests
+	// set their own bound after this.
+	t.Setenv(keyringTimeoutEnv, "120s")
 	return &keysStub{dir: dir}
 }
 
@@ -83,6 +98,37 @@ func (s *keysStub) stored(t *testing.T) []string {
 		names = append(names, e.Name())
 	}
 	return names
+}
+
+// putStored writes a raw entry into the stub store, as if another tool had.
+func (s *keysStub) putStored(t *testing.T, app, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(s.dir, "store", app+"_"+name), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// secretLeakReport returns "" when the planted secret appears on stdin and
+// nowhere in argv or env; otherwise it says where it leaked. The stub must
+// have run with KEYS_STUB_RECORD_ENV set.
+func secretLeakReport(s *keysStub, t *testing.T, secret string) string {
+	t.Helper()
+	enc := base64.RawURLEncoding.EncodeToString([]byte(secret))
+	for _, f := range []string{"argv.log", "env.log"} {
+		body := s.read(t, f)
+		if body == "" {
+			return f + " is empty: the stub did not record"
+		}
+		for _, needle := range []string{secret, enc, enc[:30]} {
+			if strings.Contains(body, needle) {
+				return "secret material found in " + f
+			}
+		}
+	}
+	if !strings.Contains(s.read(t, "stdin.log"), enc) {
+		return "secret (base64url form) missing from stdin"
+	}
+	return ""
 }
 
 func testKeys(app string) *KeysKeyring { return newKeysKeyring(app, keyringInteractive) }
@@ -244,7 +290,7 @@ func TestKeysNameIsDeterministicValidAndCollisionFree(t *testing.T) {
 		"gum.gum_oauth._index", "gum.gum_oauth._subject.aabbccdd", "gum.gum_oauth.AB.cd",
 		"gum.gum-oauth.ab.cd", "gum.gum_oauth.ab.cd", "gum_gum_oauth_ab_cd", "GUM.API_KEY.DEFAULT",
 		"gum.api_key.a.b", "gum.api_key.a_b", "gum.api_key.a-b", strings.Repeat("x", 300),
-		strings.Repeat("x", 301),
+		strings.Repeat("x", 301), "", "...", "..", "-", "日本語",
 	}
 	for i := 0; i < 5000; i++ {
 		keys = append(keys, fmt.Sprintf("gum.gum_oauth.%016x.%016x", i, i*7919))
@@ -280,20 +326,8 @@ func TestKeysKeyringSecretOnStdinNeverArgvOrEnv(t *testing.T) {
 	if err := testKeys("app-a").Set("gum.byo_oauth.0123456789abcdef", secret); err != nil {
 		t.Fatal(err)
 	}
-	enc := base64.RawURLEncoding.EncodeToString([]byte(secret))
-	for _, f := range []string{"argv.log", "env.log"} {
-		body := s.read(t, f)
-		if body == "" {
-			t.Fatalf("%s empty: stub did not record", f)
-		}
-		for _, needle := range []string{secret, enc, enc[:30]} {
-			if strings.Contains(body, needle) {
-				t.Fatalf("secret material found in %s", f)
-			}
-		}
-	}
-	if !strings.Contains(s.read(t, "stdin.log"), enc) {
-		t.Fatal("secret (base64url form) missing from stdin")
+	if r := secretLeakReport(s, t, secret); r != "" {
+		t.Fatal(r)
 	}
 	if got, _ := testKeys("app-a").Get("gum.byo_oauth.0123456789abcdef"); got != secret {
 		t.Fatal("round trip failed")
@@ -335,10 +369,17 @@ func TestKeysKeyringNamedErrorsAndNoFallback(t *testing.T) {
 		}
 	})
 	t.Run("value too large", func(t *testing.T) {
-		newKeysStub(t)
+		s := newKeysStub(t)
 		err := testKeys("app-a").Set("gum.api_key.x", randPrintable(keysMaxChunks*keysChunkRaw+1, 5))
-		if err == nil || !strings.Contains(err.Error(), "value too large") && !strings.Contains(fmt.Sprint(err.(*AuthError).HumanRemediation), "value too large") {
+		var ae *AuthError
+		if !errors.As(err, &ae) || ae.Code != "AUTH_KEYCHAIN_UNAVAILABLE" || !strings.Contains(ae.HumanRemediation, "value too large") {
 			t.Fatalf("got %v", err)
+		}
+		if got := s.stored(t); len(got) != 0 {
+			t.Fatalf("an oversized value must write nothing, stored %v", got)
+		}
+		if log := s.read(t, "argv.log"); log != "" {
+			t.Fatalf("an oversized value must not run keys at all, argv: %q", log)
 		}
 	})
 	t.Run("timeout", func(t *testing.T) {
@@ -349,45 +390,49 @@ func TestKeysKeyringNamedErrorsAndNoFallback(t *testing.T) {
 		}
 		t.Setenv("KEYS_STUB_SLEEP", "5")
 		t.Setenv(keyringTimeoutEnv, "300ms")
+		start := time.Now()
 		_, err := kb.Get("gum.api_key.x")
 		if !errors.Is(err, ErrKeychainTimeout) {
 			t.Fatalf("got %v", err)
 		}
-	})
-	t.Run("foreign entry under the head name is refused", func(t *testing.T) {
-		s := newKeysStub(t)
-		key := "gum.api_key.x"
-		if err := os.WriteFile(filepath.Join(s.dir, "store", "app-a_"+keysName(key)), []byte("not-a-gum-head"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := testKeys("app-a").Get(key); err == nil {
-			t.Fatal("expected a named error, got nil")
+		// The stub's `sleep` child keeps stdout open after the shell is killed:
+		// without a wait delay Run would block for the full 5 s.
+		if d := time.Since(start); d > 2*time.Second {
+			t.Fatalf("a timed-out call took %s; the bound is 300ms", d)
 		}
 	})
+	heads := []string{"", "not-a-gum-head", "12", "gumkeys-v1-n0", "gumkeys-v1-n33", "gumkeys-v1-n999999", "gumkeys-v1-nx", "gumkeys-v1-n-1"}
+	for _, head := range heads {
+		t.Run(fmt.Sprintf("foreign head %q is refused after one get", head), func(t *testing.T) {
+			s := newKeysStub(t)
+			key := "gum.api_key.x"
+			s.putStored(t, "app-a", keysName(key), head)
+			_, err := testKeys("app-a").Get(key)
+			var ae *AuthError
+			if !errors.As(err, &ae) || ae.Code != "AUTH_KEYCHAIN_UNAVAILABLE" || !strings.Contains(ae.HumanRemediation, "not a gum entry") {
+				t.Fatalf("got %v", err)
+			}
+			if lines := strings.Split(strings.TrimSpace(s.read(t, "argv.log")), "\n"); len(lines) != 1 {
+				t.Fatalf("a refused head must cost one keys call, got %v", lines)
+			}
+		})
+	}
 }
 
 func TestSelectKeyring(t *testing.T) {
+	// kind is what BOTH selectors must return: "os", "keys" or "fail".
 	cases := []struct {
-		name, backend, app string
-		check              func(t *testing.T, kb KeyringBackend)
+		name, backend, app, kind string
+		check                    func(t *testing.T, kb KeyringBackend)
 	}{
-		{"unset is the OS keyring", "", "", func(t *testing.T, kb KeyringBackend) {
-			if _, ok := kb.(*OSKeyring); !ok {
-				t.Fatalf("got %T", kb)
+		{"unset is the OS keyring", "", "", "os", nil},
+		{"unset ignores a stray app id", "", "app-a", "os", nil},
+		{"keys with app", "keys", "app-a", "keys", func(t *testing.T, kb KeyringBackend) {
+			if k := kb.(*KeysKeyring); k.app != "app-a" {
+				t.Fatalf("app %q", k.app)
 			}
 		}},
-		{"unset ignores a stray app id", "", "app-a", func(t *testing.T, kb KeyringBackend) {
-			if _, ok := kb.(*OSKeyring); !ok {
-				t.Fatalf("got %T", kb)
-			}
-		}},
-		{"keys with app", "keys", "app-a", func(t *testing.T, kb KeyringBackend) {
-			k, ok := kb.(*KeysKeyring)
-			if !ok || k.app != "app-a" {
-				t.Fatalf("got %T", kb)
-			}
-		}},
-		{"keys without app is a named error", "keys", "", func(t *testing.T, kb KeyringBackend) {
+		{"keys without app is a named error", "keys", "", "fail", func(t *testing.T, kb KeyringBackend) {
 			_, err := kb.Get("k")
 			if err == nil || !strings.Contains(err.Error(), "GUM_KEYS_APP") {
 				t.Fatalf("got %v", err)
@@ -396,29 +441,45 @@ func TestSelectKeyring(t *testing.T) {
 				t.Fatal("set and delete must fail too")
 			}
 		}},
-		{"other value is a named error, no OS fallback", "file", "app-a", func(t *testing.T, kb KeyringBackend) {
-			if _, ok := kb.(*OSKeyring); ok {
-				t.Fatal("fell back to the OS keyring")
-			}
+		{"other value is a named error, no OS fallback", "file", "app-a", "fail", func(t *testing.T, kb KeyringBackend) {
 			_, err := kb.Get("k")
 			if err == nil || !strings.Contains(err.Error(), `unknown GUM_KEYRING_BACKEND value "file"`) {
 				t.Fatalf("got %v", err)
 			}
 		}},
-		{"case matters", "KEYS", "app-a", func(t *testing.T, kb KeyringBackend) {
-			if _, err := kb.Get("k"); err == nil {
-				t.Fatal("KEYS must be refused")
-			}
-		}},
+		{"case matters", "KEYS", "app-a", "fail", nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv(KeyringBackendEnv, c.backend)
 			t.Setenv(KeysAppEnv, c.app)
-			c.check(t, NewKeyring())
-			// the best-effort selector obeys the same setting
-			if k, ok := NewBestEffortKeyring().(*KeysKeyring); ok && (c.backend != "keys" || k.mode != keyringBestEffort) {
-				t.Fatalf("best-effort selector mismatch")
+			interactive, bestEffort := NewKeyring(), NewBestEffortKeyring()
+			for label, kb := range map[string]KeyringBackend{"NewKeyring": interactive, "NewBestEffortKeyring": bestEffort} {
+				switch c.kind {
+				case "os":
+					o, ok := kb.(*OSKeyring)
+					if !ok {
+						t.Fatalf("%s returned %T, want *OSKeyring", label, kb)
+					}
+					if want := map[string]keyringMode{"NewKeyring": keyringInteractive, "NewBestEffortKeyring": keyringBestEffort}[label]; o.mode != want {
+						t.Fatalf("%s mode %v, want %v", label, o.mode, want)
+					}
+				case "keys":
+					k, ok := kb.(*KeysKeyring)
+					if !ok {
+						t.Fatalf("%s returned %T, want *KeysKeyring", label, kb)
+					}
+					if want := map[string]keyringMode{"NewKeyring": keyringInteractive, "NewBestEffortKeyring": keyringBestEffort}[label]; k.mode != want {
+						t.Fatalf("%s mode %v, want %v", label, k.mode, want)
+					}
+				case "fail":
+					if _, ok := kb.(failedKeyring); !ok {
+						t.Fatalf("%s returned %T, want the failing backend (never the OS keyring)", label, kb)
+					}
+				}
+			}
+			if c.check != nil {
+				c.check(t, interactive)
 			}
 		})
 	}
@@ -448,14 +509,13 @@ func TestKeysBinEnv(t *testing.T) {
 	}
 	t.Run("absolute path is the binary that runs, PATH is not used", func(t *testing.T) {
 		s, bin := setStub(t)
-		// a second stub that records its own use; PATH is emptied of keys.
+		// a second stub that records its own use; the PATH stub is removed below.
 		other := filepath.Join(t.TempDir(), "mykeys")
 		body := strings.Replace(keysStubScript, "D=\"$KEYS_STUB_DIR\"", "D=\"$KEYS_STUB_DIR\"\necho used >> \"$D/bin-used.log\"", 1)
 		if err := os.WriteFile(other, []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		_ = bin
-		os.Remove(bin)
+		os.Remove(bin) // the PATH stub is removed: only GUM_KEYS_BIN can be run
 		t.Setenv(KeysBinEnv, other)
 		if err := testKeys("app-a").Set("gum.k", "secretvalue123"); err != nil {
 			t.Fatal(err)
@@ -496,17 +556,21 @@ func TestKeysBinEnv(t *testing.T) {
 			}
 		})
 	}
-	t.Run("unset keeps the PATH lookup", func(t *testing.T) {
-		s := newKeysStub(t)
-		t.Setenv(KeysBinEnv, "")
-		os.Unsetenv(KeysBinEnv)
-		if err := testKeys("app-a").Set("gum.k", "secretvalue123"); err != nil {
-			t.Fatal(err)
-		}
-		if s.read(t, "argv.log") == "" {
-			t.Fatal("PATH keys not run")
-		}
-	})
+	for _, mode := range []string{"unset", "empty string"} {
+		t.Run(mode+" keeps the PATH lookup", func(t *testing.T) {
+			s := newKeysStub(t)
+			t.Setenv(KeysBinEnv, "")
+			if mode == "unset" {
+				os.Unsetenv(KeysBinEnv)
+			}
+			if err := testKeys("app-a").Set("gum.k", "secretvalue123"); err != nil {
+				t.Fatal(err)
+			}
+			if s.read(t, "argv.log") == "" {
+				t.Fatal("PATH keys not run")
+			}
+		})
+	}
 	t.Run("secret stays on stdin when GUM_KEYS_BIN is set", func(t *testing.T) {
 		s, bin := setStub(t)
 		t.Setenv(KeysBinEnv, bin)
@@ -515,12 +579,8 @@ func TestKeysBinEnv(t *testing.T) {
 		if err := testKeys("app-a").Set("gum.k", secret); err != nil {
 			t.Fatal(err)
 		}
-		enc := base64.RawURLEncoding.EncodeToString([]byte(secret))
-		for _, f := range []string{"argv.log", "env.log"} {
-			b := s.read(t, f)
-			if b == "" || strings.Contains(b, secret) || strings.Contains(b, enc[:30]) {
-				t.Fatalf("%s empty or leaks the secret", f)
-			}
+		if r := secretLeakReport(s, t, secret); r != "" {
+			t.Fatal(r)
 		}
 	})
 }

@@ -438,8 +438,14 @@ func defaultAdapters(profile string) (map[string]dispatch.Adapter, *adapters.Cod
 		gadsProfile = name.String()
 	}
 	gads := googleads.NewAdapter(func() string {
-		return auth.LookupDeveloperToken(auth.NewKeyring(), gadsProfile)
+		tok, _ := auth.LookupDeveloperToken(auth.NewKeyring(), gadsProfile)
+		return tok
 	})
+	// DevTokenErr takes precedence at call time and carries the selector's
+	// named error (a wrong backend setting) instead of "missing token".
+	gads.DevTokenErr = func() (string, error) {
+		return auth.LookupDeveloperToken(auth.NewKeyring(), gadsProfile)
+	}
 	return map[string]dispatch.Adapter{
 		"code.risor":                                 cr,
 		"rest.typed-rest-sdk":                        rest,

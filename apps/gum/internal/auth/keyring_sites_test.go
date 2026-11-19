@@ -32,9 +32,20 @@ func bypassesIn(t *testing.T, filename string, src any) []string {
 		}
 	}
 	var out []string
+	// calls and decls hold the identifiers that are a call target or a
+	// declaration name; any other mention of a constructor is a function value
+	// (`f := auth.NewOSKeyring`) that would build the OS keyring later.
+	handled := map[ast.Node]bool{}
+	isCtor := func(name string) bool { return name == "NewOSKeyring" || name == "NewBestEffortOSKeyring" }
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch x := n.(type) {
+		case *ast.FuncDecl:
+			handled[x.Name] = true
 		case *ast.CallExpr:
+			handled[x.Fun] = true
+			if sel, ok := x.Fun.(*ast.SelectorExpr); ok {
+				handled[sel.Sel] = true
+			}
 			name := ""
 			switch fn := x.Fun.(type) {
 			case *ast.Ident:
@@ -47,6 +58,15 @@ func bypassesIn(t *testing.T, filename string, src any) []string {
 			}
 			if name == "NewOSKeyring" || name == "NewBestEffortOSKeyring" {
 				out = append(out, fset.Position(x.Pos()).String()+": "+name)
+			}
+		case *ast.SelectorExpr:
+			if isCtor(x.Sel.Name) && !handled[x] {
+				handled[x.Sel] = true
+				out = append(out, fset.Position(x.Pos()).String()+": "+x.Sel.Name+" as a function value")
+			}
+		case *ast.Ident:
+			if isCtor(x.Name) && !handled[x] {
+				out = append(out, fset.Position(x.Pos()).String()+": "+x.Name+" as a function value")
 			}
 		case *ast.CompositeLit:
 			var name string
@@ -78,11 +98,14 @@ func f() {
 	_ = NewOSKeyring()
 	_ = &auth.OSKeyring{}
 	_, _ = keyring.Get("s", "k")
+	g := auth.NewOSKeyring
+	h := NewBestEffortOSKeyring
+	_, _ = g, h
 }
 `
 	got := bypassesIn(t, "planted.go", src)
-	if len(got) != 5 {
-		t.Fatalf("scanner found %d of 5 planted bypasses: %v", len(got), got)
+	if len(got) != 7 {
+		t.Fatalf("scanner found %d of 7 planted bypasses: %v", len(got), got)
 	}
 	if clean := bypassesIn(t, "clean.go", "package p\nfunc f() { _ = auth.NewKeyring() }\n"); len(clean) != 0 {
 		t.Fatalf("false positive: %v", clean)

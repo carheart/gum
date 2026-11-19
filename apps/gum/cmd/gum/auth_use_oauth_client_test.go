@@ -189,18 +189,15 @@ func TestAuthUseOAuthClientMessageNamesTheSelectedStore(t *testing.T) {
 		}
 	})
 	t.Run("keys backend", func(t *testing.T) {
-		dir := t.TempDir()
-		stub := filepath.Join(dir, "keys")
-		script := "#!/bin/sh\ncase \"$1\" in get) exit 3;; set) cat >/dev/null;; remove) exit 3;; esac\n"
-		if err := os.WriteFile(stub, []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv(auth.KeyringBackendEnv, "keys")
-		t.Setenv(auth.KeysAppEnv, "app-a")
-		t.Setenv(auth.KeysBinEnv, stub)
+		keyringlib.MockInit() // the OS mock must not be what stored it
+		t.Cleanup(keyringlib.MockInit)
+		dir := useKeysStubBackend(t)
 		got := run(t)
 		if strings.Contains(got, "OS keychain") || !strings.Contains(got, "stored OAuth client in the AI Wiki Keys store") {
 			t.Errorf("got %q", got)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "set.marker")); err != nil {
+			t.Errorf("keys set did not run: %v", err)
 		}
 	})
 }

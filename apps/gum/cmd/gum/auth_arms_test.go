@@ -145,7 +145,7 @@ func TestUseAdsDeveloperTokenArms(t *testing.T) {
 		if !strings.Contains(out.String(), "stored in OS keychain") {
 			t.Fatalf("output %q: want the stored-in-keychain confirmation", out.String())
 		}
-		if got := auth.LookupDeveloperToken(auth.NewOSKeyring(), auth.DefaultAPIKeyProfile); got != "dev-token" {
+		if got, _ := auth.LookupDeveloperToken(auth.NewOSKeyring(), auth.DefaultAPIKeyProfile); got != "dev-token" {
 			t.Fatalf("LookupDeveloperToken: got %q; want %q", got, "dev-token")
 		}
 	})

@@ -13,26 +13,41 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // KeysKeyring is a KeyringBackend that stores every secret in the AI Wiki Keys
-// app by running its CLI: `keys get|set|remove <app>/<name>`. The secret value
-// travels on stdin only, never in argv, environment or logs.
+// app by running its CLI: `keys get|set --replace|remove <app>/<name>`. The
+// secret value travels on stdin only, never in argv, environment or logs.
 //
 // Keys names are [a-z][a-z0-9_-]{0,40} and values are 8..1024 printable ASCII
-// characters. gum keys contain dots and values are JSON blobs, so:
+// characters (contract taken from FR-11 of the 134 requirements, not checked
+// against the real Keys CLI, which is not in this checkout). gum keys contain
+// dots and values are JSON blobs, so:
 //   - the gum key maps to a Keys name deterministically (keysName: readable
 //     prefix plus a hash of the whole key, so two keys never collide);
 //   - the value is base64url-encoded behind a fixed prefix and split into
 //     numbered chunks `<name>-0..n-1`; the head key `<name>` holds the count
-//     and is written LAST, so a reader never sees a count whose chunks are
-//     missing.
+//     and is written after the chunks, so a head never names a chunk that was
+//     not written yet.
+//
+// What does NOT hold: Set is not atomic. Overwriting a value rewrites the
+// chunks in place before the head, so a Get that runs at the same time, or
+// after a Set that failed part-way, can read new chunks next to old ones.
+// A failed Set returns an error; callers must not treat the stored value as
+// intact after one. Locking across processes is OPEN-21.
+//
+// Trust boundary: the keys executable is whatever GUM_KEYS_BIN names or PATH
+// finds, and it receives every secret on stdin and the full environment.
+// Whoever controls gum's environment or PATH can already read the user's
+// files, so both are inside the boundary; the path is checked, not trusted.
+//
+// Timeouts: one deadline covers a whole Get, Set or Delete (every chunk call
+// shares it). A timed-out child is killed, so nothing is left running and
+// this backend does not latch like the OS keychain wrapper does.
 type KeysKeyring struct {
 	app  string
 	mode keyringMode
-	// bin is the executable name, resolved through the inherited PATH unless
-	// GUM_KEYS_BIN names an absolute path.
-	bin string
 }
 
 const (
@@ -45,12 +60,15 @@ const (
 	// keysChunkRaw is the raw bytes per chunk: base64url of 759 bytes is 1012
 	// characters; with the 11-character prefix a chunk is 1023 <= 1024.
 	keysChunkRaw = 759
+	// keysWaitDelay bounds how long a killed call waits for a grandchild that
+	// still holds the output pipe (a `keys` launcher script that forks).
+	keysWaitDelay = 250 * time.Millisecond
 	// keysMaxChunks bounds a value (about 24 KiB) with a named error.
 	keysMaxChunks = 32
 )
 
 func newKeysKeyring(app string, mode keyringMode) *KeysKeyring {
-	return &KeysKeyring{app: app, mode: mode, bin: keysBinName}
+	return &KeysKeyring{app: app, mode: mode}
 }
 
 // keysName maps a gum keyring key to a Keys name: "g-" + up to 14 readable
@@ -103,7 +121,7 @@ func (k *KeysKeyring) resolveBin() (string, error) {
 		}
 		return v, nil
 	}
-	path, err := exec.LookPath(k.bin)
+	path, err := exec.LookPath(keysBinName)
 	if err != nil {
 		return "", errors.New("keys CLI not found on PATH")
 	}
@@ -112,15 +130,16 @@ func (k *KeysKeyring) resolveBin() (string, error) {
 
 // run executes one keys call. stdin is the secret for set, else empty. It
 // returns stdout and the exit code (-1 when the process did not run).
-func (k *KeysKeyring) run(op string, stdin string, args ...string) (string, int, error) {
+func (k *KeysKeyring) run(ctx context.Context, op string, stdin string, args ...string) (string, int, error) {
+	if ctx.Err() != nil {
+		return "", -1, keychainTimedOut(k.mode)
+	}
 	path, err := k.resolveBin()
 	if err != nil {
 		return "", -1, keysUnavailable(op, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), k.mode.bound())
-	defer cancel()
 	cmd := exec.CommandContext(ctx, path, args...)
-	cmd.Env = os.Environ()
+	cmd.WaitDelay = keysWaitDelay
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
@@ -142,8 +161,8 @@ func (k *KeysKeyring) run(op string, stdin string, args ...string) (string, int,
 }
 
 // getRaw reads one Keys entry; found=false when keys exits 3.
-func (k *KeysKeyring) getRaw(name string) (string, bool, error) {
-	out, code, err := k.run("get", "", "get", k.id(name))
+func (k *KeysKeyring) getRaw(ctx context.Context, name string) (string, bool, error) {
+	out, code, err := k.run(ctx, "get", "", "get", k.id(name))
 	if err != nil {
 		return "", false, err
 	}
@@ -157,8 +176,8 @@ func (k *KeysKeyring) getRaw(name string) (string, bool, error) {
 	}
 }
 
-func (k *KeysKeyring) setRaw(name, value string) error {
-	_, code, err := k.run("set", value, "set", k.id(name), "--replace")
+func (k *KeysKeyring) setRaw(ctx context.Context, name, value string) error {
+	_, code, err := k.run(ctx, "set", value, "set", k.id(name), "--replace")
 	if err != nil {
 		return err
 	}
@@ -168,8 +187,8 @@ func (k *KeysKeyring) setRaw(name, value string) error {
 	return nil
 }
 
-func (k *KeysKeyring) deleteRaw(name string) error {
-	_, code, err := k.run("delete", "", "remove", k.id(name))
+func (k *KeysKeyring) deleteRaw(ctx context.Context, name string) error {
+	_, code, err := k.run(ctx, "delete", "", "remove", k.id(name))
 	if err != nil {
 		return err
 	}
@@ -183,8 +202,8 @@ func chunkName(name string, i int) string { return name + "-" + strconv.Itoa(i) 
 
 // headCount reads the chunk count of a stored value. A malformed head is an
 // error, not "absent".
-func (k *KeysKeyring) headCount(name string) (int, bool, error) {
-	h, found, err := k.getRaw(name)
+func (k *KeysKeyring) headCount(ctx context.Context, name string) (int, bool, error) {
+	h, found, err := k.getRaw(ctx, name)
 	if err != nil || !found {
 		return 0, false, err
 	}
@@ -195,16 +214,33 @@ func (k *KeysKeyring) headCount(name string) (int, bool, error) {
 	return n, true, nil
 }
 
+// knownChunks is the number of chunks to clear for name: the head's count, or
+// every possible chunk when the head is unreadable or foreign.
+func (k *KeysKeyring) knownChunks(ctx context.Context, name string) (n int, found bool) {
+	n, found, err := k.headCount(ctx, name)
+	if err != nil {
+		return keysMaxChunks, true
+	}
+	return n, found
+}
+
+// bounded returns a context carrying the one deadline of a Get, Set or Delete.
+func (k *KeysKeyring) bounded() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), k.mode.bound())
+}
+
 // Get returns the stored value, or ("", nil) when absent.
 func (k *KeysKeyring) Get(key string) (string, error) {
+	ctx, cancel := k.bounded()
+	defer cancel()
 	name := keysName(key)
-	n, found, err := k.headCount(name)
+	n, found, err := k.headCount(ctx, name)
 	if err != nil || !found {
 		return "", err
 	}
 	var raw []byte
 	for i := 0; i < n; i++ {
-		c, ok, err := k.getRaw(chunkName(name, i))
+		c, ok, err := k.getRaw(ctx, chunkName(name, i))
 		if err != nil {
 			return "", err
 		}
@@ -223,6 +259,8 @@ func (k *KeysKeyring) Get(key string) (string, error) {
 // Set stores value: chunks first, head (the count) last, then any chunks left
 // over from a longer earlier value.
 func (k *KeysKeyring) Set(key, value string) error {
+	ctx, cancel := k.bounded()
+	defer cancel()
 	name := keysName(key)
 	data := []byte(value)
 	n := (len(data) + keysChunkRaw - 1) / keysChunkRaw
@@ -232,25 +270,22 @@ func (k *KeysKeyring) Set(key, value string) error {
 	if n > keysMaxChunks {
 		return keysUnavailable("set", fmt.Errorf("value too large for Keys (%d bytes, max %d)", len(data), keysMaxChunks*keysChunkRaw))
 	}
-	oldN, _, err := k.headCount(name)
-	if err != nil {
-		oldN = keysMaxChunks // unreadable head: clear every possible leftover
-	}
+	oldN, _ := k.knownChunks(ctx, name)
 	for i := 0; i < n; i++ {
 		end := (i + 1) * keysChunkRaw
 		if end > len(data) {
 			end = len(data)
 		}
 		part := data[i*keysChunkRaw : end]
-		if err := k.setRaw(chunkName(name, i), keysChunkPrefix+base64.RawURLEncoding.EncodeToString(part)); err != nil {
+		if err := k.setRaw(ctx, chunkName(name, i), keysChunkPrefix+base64.RawURLEncoding.EncodeToString(part)); err != nil {
 			return err
 		}
 	}
-	if err := k.setRaw(name, keysHeadPrefix+strconv.Itoa(n)); err != nil {
+	if err := k.setRaw(ctx, name, keysHeadPrefix+strconv.Itoa(n)); err != nil {
 		return err
 	}
 	for i := n; i < oldN; i++ {
-		if err := k.deleteRaw(chunkName(name, i)); err != nil {
+		if err := k.deleteRaw(ctx, chunkName(name, i)); err != nil {
 			return err
 		}
 	}
@@ -259,19 +294,18 @@ func (k *KeysKeyring) Set(key, value string) error {
 
 // Delete removes every chunk, then the head. Absent is not an error.
 func (k *KeysKeyring) Delete(key string) error {
+	ctx, cancel := k.bounded()
+	defer cancel()
 	name := keysName(key)
-	n, found, err := k.headCount(name)
-	if err != nil {
-		n, found = keysMaxChunks, true
-	}
+	n, found := k.knownChunks(ctx, name)
 	if found {
 		for i := 0; i < n; i++ {
-			if err := k.deleteRaw(chunkName(name, i)); err != nil {
+			if err := k.deleteRaw(ctx, chunkName(name, i)); err != nil {
 				return err
 			}
 		}
 	}
-	return k.deleteRaw(name)
+	return k.deleteRaw(ctx, name)
 }
 
 var _ KeyringBackend = (*KeysKeyring)(nil)

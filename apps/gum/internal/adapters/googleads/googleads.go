@@ -90,6 +90,10 @@ type Adapter struct {
 	// the keychain/env. Injected at construction so this package stays decoupled
 	// from internal/auth's keychain. Returns "" when no token is configured.
 	DevToken func() string
+	// DevTokenErr, when set, is used instead of DevToken and may fail: its
+	// error (a misconfigured secret store) is returned to the caller instead
+	// of being reported as a missing token.
+	DevTokenErr func() (string, error)
 	// MaxResponseBytes overrides defaultMaxResponseBytes (0 = default).
 	MaxResponseBytes int
 	// MaxAttempts overrides defaultMaxAttempts for read retries on 429/5xx
@@ -144,7 +148,13 @@ func (a *Adapter) Execute(ctx context.Context, inv *dispatch.Invocation, rv *dis
 		return nil, errors.New("googleads adapter: missing OAuth token (run `gum login --service googleads` to authorize the adwords scope)")
 	}
 	devTok := ""
-	if a.DevToken != nil {
+	if a.DevTokenErr != nil {
+		tok, terr := a.DevTokenErr()
+		if terr != nil {
+			return nil, terr
+		}
+		devTok = strings.TrimSpace(tok)
+	} else if a.DevToken != nil {
 		devTok = strings.TrimSpace(a.DevToken())
 	}
 	if devTok == "" {

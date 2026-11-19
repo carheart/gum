@@ -27,13 +27,13 @@ func TestStoreLookupDeleteDeveloperToken(t *testing.T) {
 	if err := StoreDeveloperToken(kb, "work", "  dev-tok  "); err != nil {
 		t.Fatalf("Store: %v", err)
 	}
-	if got := LookupDeveloperToken(kb, "work"); got != "dev-tok" {
+	if got, _ := LookupDeveloperToken(kb, "work"); got != "dev-tok" {
 		t.Errorf("Lookup = %q; want trimmed dev-tok", got)
 	}
 	if err := DeleteDeveloperToken(kb, "work"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	if got := LookupDeveloperToken(kb, "work"); got != "" {
+	if got, _ := LookupDeveloperToken(kb, "work"); got != "" {
 		t.Errorf("Lookup after delete = %q; want empty", got)
 	}
 }
@@ -41,12 +41,12 @@ func TestStoreLookupDeleteDeveloperToken(t *testing.T) {
 func TestLookupDeveloperTokenEnvFallback(t *testing.T) {
 	t.Setenv(EnvGoogleAdsDeveloperToken, "env-tok")
 	// nil backend → env fallback
-	if got := LookupDeveloperToken(nil, "default"); got != "env-tok" {
+	if got, _ := LookupDeveloperToken(nil, "default"); got != "env-tok" {
 		t.Errorf("nil-backend lookup = %q; want env-tok", got)
 	}
 	// empty keychain → env fallback
 	kb := &mockKeyring{data: map[string]string{}}
-	if got := LookupDeveloperToken(kb, "default"); got != "env-tok" {
+	if got, _ := LookupDeveloperToken(kb, "default"); got != "env-tok" {
 		t.Errorf("empty-keychain lookup = %q; want env-tok", got)
 	}
 }

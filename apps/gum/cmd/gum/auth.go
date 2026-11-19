@@ -110,10 +110,7 @@ func newAuthUseOAuthClientCmd() *cobra.Command {
 
 // keyringStoreLabel names the store a backend writes to, for messages.
 func keyringStoreLabel(kb auth.KeyringBackend) string {
-	if _, ok := kb.(*auth.KeysKeyring); ok {
-		return "the AI Wiki Keys store"
-	}
-	return "OS keychain"
+	return auth.StoreLabel(kb)
 }
 
 // readClientSecret returns the OAuth client secret from --secret-file or
@@ -251,13 +248,14 @@ func newAuthUseAPIKeyCmd() *cobra.Command {
 			// resolver instead of a shadowing local flag.
 			profile = resolveProfileFlag(cmd)
 			out := cmd.OutOrStdout()
-			if serr := auth.StoreAPIKey(auth.NewKeyring(), profile, key); serr != nil {
+			kb := auth.NewKeyring()
+			if serr := auth.StoreAPIKey(kb, profile, key); serr != nil {
 				// Only a platform with no keychain backend gets the soft
 				// fallback. Every other fault (locked keychain, denied write)
 				// is a real failure: returning nil there told a script that
 				// piped in the key that gum had stored it.
 				if !errors.Is(serr, auth.ErrKeychainUnsupported) {
-					return fmt.Errorf("gum auth use-api-key: store in OS keychain: %w", serr)
+					return fmt.Errorf("gum auth use-api-key: store in %s: %w", keyringStoreLabel(kb), serr)
 				}
 				// Keychain backend missing: fall back to env-var instructions.
 				// Crucially we still DO NOT print the key bytes — the operator
@@ -269,7 +267,7 @@ func newAuthUseAPIKeyCmd() *cobra.Command {
 				_, _ = fmt.Fprintln(out)
 				return nil
 			}
-			_, _ = fmt.Fprintf(out, "gum auth use-api-key: stored in OS keychain under profile %q.\n", profile)
+			_, _ = fmt.Fprintf(out, "gum auth use-api-key: stored in %s under profile %q.\n", keyringStoreLabel(kb), profile)
 			_, _ = fmt.Fprintln(out, "Verify with: gum auth status")
 			return nil
 		},
@@ -340,11 +338,12 @@ func newAuthUseAdsDeveloperTokenCmd() *cobra.Command {
 			// resolver instead of a shadowing local flag.
 			profile = resolveProfileFlag(cmd)
 			out := cmd.OutOrStdout()
-			if serr := auth.StoreDeveloperToken(auth.NewKeyring(), profile, tok); serr != nil {
+			kb := auth.NewKeyring()
+			if serr := auth.StoreDeveloperToken(kb, profile, tok); serr != nil {
 				// Soft fallback only when the platform has no keychain at all
 				// (see use-api-key above); any other fault exits non-zero.
 				if !errors.Is(serr, auth.ErrKeychainUnsupported) {
-					return fmt.Errorf("gum auth use-ads-developer-token: store in OS keychain: %w", serr)
+					return fmt.Errorf("gum auth use-ads-developer-token: store in %s: %w", keyringStoreLabel(kb), serr)
 				}
 				_, _ = fmt.Fprintln(out, "gum auth use-ads-developer-token: OS keychain backend unavailable on this platform.")
 				_, _ = fmt.Fprintf(out, "Set the %s env variable manually instead (keep it out of shell history):\n", auth.EnvGoogleAdsDeveloperToken)
@@ -353,7 +352,7 @@ func newAuthUseAdsDeveloperTokenCmd() *cobra.Command {
 				_, _ = fmt.Fprintln(out)
 				return nil
 			}
-			_, _ = fmt.Fprintf(out, "gum auth use-ads-developer-token: stored in OS keychain under profile %q.\n", profile)
+			_, _ = fmt.Fprintf(out, "gum auth use-ads-developer-token: stored in %s under profile %q.\n", keyringStoreLabel(kb), profile)
 			_, _ = fmt.Fprintln(out, "Next: `gum auth use-oauth-client` (if not already) then `gum login --service googleads`.")
 			return nil
 		},

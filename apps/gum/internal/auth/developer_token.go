@@ -38,16 +38,21 @@ func StoreDeveloperToken(kb KeyringBackend, profile, tok string) error {
 }
 
 // LookupDeveloperToken returns the persisted developer token for profile,
-// preferring the OS keychain and falling back to the env var. Returns "" when
+// preferring the keyring and falling back to the env var. Returns "" when
 // neither is set. Keyring backend errors (AUTH_KEYCHAIN_UNAVAILABLE on an
 // air-gapped host) fall through to the env var so CI without a keychain works.
-func LookupDeveloperToken(kb KeyringBackend, profile string) string {
+// A misconfigured backend setting does not: the selector's named error is
+// returned, so the user is not told "token missing" while the setting is wrong.
+func LookupDeveloperToken(kb KeyringBackend, profile string) (string, error) {
+	if err := KeyringConfigError(kb); err != nil {
+		return "", err
+	}
 	if kb != nil {
 		if v, _ := kb.Get(developerTokenKeyringKey(profile)); strings.TrimSpace(v) != "" {
-			return strings.TrimSpace(v)
+			return strings.TrimSpace(v), nil
 		}
 	}
-	return strings.TrimSpace(os.Getenv(EnvGoogleAdsDeveloperToken))
+	return strings.TrimSpace(os.Getenv(EnvGoogleAdsDeveloperToken)), nil
 }
 
 // DeleteDeveloperToken removes the persisted developer token for profile.

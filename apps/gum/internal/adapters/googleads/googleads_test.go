@@ -3,6 +3,7 @@ package googleads
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -436,5 +437,29 @@ func TestArgCoercion(t *testing.T) {
 	}
 	if languageConstantArg(map[string]any{"language": "1000"}) != "languageConstants/1000" {
 		t.Error("languageConstantArg should normalize bare id")
+	}
+}
+
+// A secret-store error from the developer-token hook is returned as is, not
+// reported as a missing token (a wrong backend setting must not hide).
+func TestGoogleAdsDevTokenErrIsReturned(t *testing.T) {
+	sentinel := errors.New("named store error")
+	adapter := NewAdapter(nil)
+	adapter.DevTokenErr = func() (string, error) { return "", sentinel }
+	_, err := adapter.Execute(context.Background(),
+		&dispatch.Invocation{Args: map[string]any{"customerId": "1234567890", "keywords": []any{"x"}}},
+		rvFor("generateKeywordIdeas"),
+		&dispatch.Credentials{Token: "tok"},
+	)
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("err = %v; want the store error", err)
+	}
+	adapter.DevTokenErr = func() (string, error) { return "", nil }
+	if _, err := adapter.Execute(context.Background(),
+		&dispatch.Invocation{Args: map[string]any{"customerId": "1234567890", "keywords": []any{"x"}}},
+		rvFor("generateKeywordIdeas"),
+		&dispatch.Credentials{Token: "tok"},
+	); err == nil || !strings.Contains(err.Error(), "missing developer token") {
+		t.Fatalf("control: err = %v; want missing developer token", err)
 	}
 }

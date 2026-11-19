@@ -15,6 +15,11 @@ import (
 // Spec Appendix A pins rogpeppe/go-internal as the contract-test framework;
 // gum-5dh is the bead.
 func TestMain(m *testing.M) {
+	// A developer shell for this fork may select the Keys backend; no test
+	// may reach the real keys CLI through that setting.
+	for _, k := range ambientKeysEnv {
+		os.Unsetenv(k)
+	}
 	// The plugin arms tests need a real MCP subprocess. Rather than ship a
 	// second helper binary, the test binary doubles as one: FAKE_PLUGIN_MODE
 	// makes it serve an echo tool over stdio instead of running the suite.

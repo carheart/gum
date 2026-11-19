@@ -95,7 +95,8 @@ func NewAPIKeyResolver() *APIKeyResolver {
 
 // defaultLookup returns the keyring value when present, otherwise the env
 // var. Keyring errors (AUTH_KEYCHAIN_UNAVAILABLE) silently fall through to
-// the env-var branch so air-gapped CI without a backend still works.
+// the env-var branch so air-gapped CI without a backend still works; a
+// misconfigured backend setting does not (Resolve returns the named error).
 func (r *APIKeyResolver) defaultLookup() string {
 	if r.Keyring != nil {
 		if v, _ := r.Keyring.Get(apiKeyKeyringKey(r.Profile)); strings.TrimSpace(v) != "" {
@@ -113,6 +114,11 @@ func (r *APIKeyResolver) defaultLookup() string {
 // Returns AUTH_API_KEY_MISSING when the env var is unset so the operator
 // sees an actionable error instead of a silent 401 from Google's edge.
 func (r *APIKeyResolver) Resolve(_ context.Context, scopes []string) (*Credentials, error) {
+	if r != nil {
+		if err := KeyringConfigError(r.Keyring); err != nil {
+			return nil, err
+		}
+	}
 	key := ""
 	if r != nil && r.Lookup != nil {
 		key = r.Lookup()

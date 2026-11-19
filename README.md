@@ -409,7 +409,12 @@ gum is licensed under the MIT License. See [LICENSE](LICENSE).
 
 ## Fork note: Keys keyring backend
 
-This fork adds one secret-store backend and one selector; nothing else differs from upstream.
+This fork adds one secret-store backend and one selector. The only other differences from upstream are the
+call sites that build the keyring, which use the selector instead of the OS keychain directly
+(`apps/gum/cmd/gum/{auth,auth_logout,canary,doctor,jit_auth,plugin,plugin_token,root,scope_upgrade_login}.go`,
+`apps/gum/internal/auth/{composite,strategy_api_key,vault}.go`, `apps/gum/internal/plugins/setup.go`), the store
+name in the `auth use-*` and `doctor` messages, and one optional field on the Google Ads adapter
+(`DevTokenErr`) so a wrong backend setting is reported instead of "missing developer token".
 `GUM_KEYRING_BACKEND` unset keeps the OS keychain. `GUM_KEYRING_BACKEND=keys` with
 `GUM_KEYS_APP=<app id>` stores every secret in the AI Wiki Keys app by running `keys get|set|remove <app>/<name>`
 (value on stdin only, chunked and encoded to fit Keys' 1024-character values). Any other value is an error, never a

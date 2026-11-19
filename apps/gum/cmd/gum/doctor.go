@@ -301,7 +301,7 @@ func doctorAuthFromKeyring(ctx context.Context, kb auth.KeyringBackend, profile 
 				check: doctorCheckResult{
 					Name:    "auth",
 					OK:      true,
-					Summary: fmt.Sprintf("API key present in keychain for profile %q", profile),
+					Summary: fmt.Sprintf("API key present in %s for profile %q", keyringStoreLabel(kb), profile),
 				},
 			}
 			return
@@ -316,8 +316,8 @@ func doctorAuthFromKeyring(ctx context.Context, kb auth.KeyringBackend, profile 
 		return doctorCheckResult{
 			Name:    "auth",
 			OK:      false,
-			Summary: "OS keychain lookup timed out",
-			Hint:    "OS keychain lookup timed out; set GUM_API_KEY or GUM_SERVICE_ACCOUNT_KEY for non-interactive environments",
+			Summary: keyringStoreLabel(kb) + " lookup timed out",
+			Hint:    keyringStoreLabel(kb) + " lookup timed out; set GUM_API_KEY or GUM_SERVICE_ACCOUNT_KEY for non-interactive environments",
 		}, false
 	}
 }

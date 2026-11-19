@@ -256,8 +256,45 @@ const (
 	KeysAppEnv = "GUM_KEYS_APP"
 )
 
+// ErrKeyringMisconfigured marks a backend setting that names no usable store
+// (unknown GUM_KEYRING_BACKEND value, or keys without GUM_KEYS_APP). It is the
+// Cause of the *AuthError the selector returns, so callers that otherwise fall
+// back to an env var can tell "no keychain here" from "the setting is wrong".
+var ErrKeyringMisconfigured = errors.New("keyring backend misconfigured")
+
+func keyringMisconfigured(msg string) *AuthError {
+	return &AuthError{
+		Code:             "AUTH_KEYCHAIN_UNAVAILABLE",
+		HumanRemediation: msg,
+		Cause:            ErrKeyringMisconfigured,
+	}
+}
+
+// KeyringConfigError returns the named selector error when kb is the backend
+// NewKeyring built for a bad setting, else nil.
+func KeyringConfigError(kb KeyringBackend) error {
+	if f, ok := kb.(failedKeyring); ok {
+		return f.err
+	}
+	return nil
+}
+
+// StoreLabel names the store a backend writes to, for user-facing messages.
+func StoreLabel(kb KeyringBackend) string {
+	if l, ok := kb.(interface{ StoreLabel() string }); ok {
+		return l.StoreLabel()
+	}
+	return "OS keychain"
+}
+
+// StoreLabel names the Keys app as the store.
+func (k *KeysKeyring) StoreLabel() string { return "the AI Wiki Keys store" }
+
+// StoreLabel names the configured-but-unusable backend.
+func (f failedKeyring) StoreLabel() string { return "the configured keyring" }
+
 // selectKeyring returns the backend chosen by the environment for a call in
-// the given mode. A bad setting returns an error and no backend.
+// the given mode. A bad setting returns an *AuthError and no backend.
 func selectKeyring(mode keyringMode) (KeyringBackend, error) {
 	switch v := os.Getenv(KeyringBackendEnv); v {
 	case "":
@@ -265,18 +302,19 @@ func selectKeyring(mode keyringMode) (KeyringBackend, error) {
 	case "keys":
 		app := os.Getenv(KeysAppEnv)
 		if app == "" {
-			return nil, fmt.Errorf("AUTH_KEYCHAIN_UNAVAILABLE: %s=keys requires %s (the Keys app id)", KeyringBackendEnv, KeysAppEnv)
+			return nil, keyringMisconfigured(fmt.Sprintf("%s=keys requires %s (the Keys app id)", KeyringBackendEnv, KeysAppEnv))
 		}
 		return newKeysKeyring(app, mode), nil
 	default:
-		return nil, fmt.Errorf("AUTH_KEYCHAIN_UNAVAILABLE: unknown %s value %q (supported: unset, keys)", KeyringBackendEnv, v)
+		return nil, keyringMisconfigured(fmt.Sprintf("unknown %s value %q (supported: unset, keys)", KeyringBackendEnv, v))
 	}
 }
 
 // NewKeyring is the production selector for a call the user asked for. Every
 // production site uses it instead of NewOSKeyring. A bad setting yields a
 // backend whose every call fails with the named error: it never falls back to
-// the OS keychain.
+// the OS keychain. (Callers that read an env var when the store is empty or
+// unavailable still surface this error: see KeyringConfigError.)
 func NewKeyring() KeyringBackend { return mustKeyring(selectKeyring(keyringInteractive)) }
 
 // NewBestEffortKeyring is the selector for a read gum makes on its own behalf
