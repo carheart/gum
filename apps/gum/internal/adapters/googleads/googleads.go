@@ -87,13 +87,11 @@ type Adapter struct {
 	// production leaves it empty.
 	BaseURL string
 	// DevToken returns the Google Ads developer token, sourced server-side from
-	// the keychain/env. Injected at construction so this package stays decoupled
-	// from internal/auth's keychain. Returns "" when no token is configured.
-	DevToken func() string
-	// DevTokenErr, when set, is used instead of DevToken and may fail: its
+	// the keychain/env. Injected so this package stays decoupled from
+	// internal/auth's keychain. It returns "" when no token is configured. Its
 	// error (a misconfigured secret store) is returned to the caller instead
-	// of being reported as a missing token.
-	DevTokenErr func() (string, error)
+	// of being reported as a missing token. It is the only token hook.
+	DevToken func() (string, error)
 	// MaxResponseBytes overrides defaultMaxResponseBytes (0 = default).
 	MaxResponseBytes int
 	// MaxAttempts overrides defaultMaxAttempts for read retries on 429/5xx
@@ -109,7 +107,11 @@ type Adapter struct {
 // token (keychain/env); pass nil for a token-less adapter (every call then
 // fails closed with an actionable error).
 func NewAdapter(devToken func() string) *Adapter {
-	return &Adapter{DevToken: devToken, now: time.Now}
+	a := &Adapter{now: time.Now}
+	if devToken != nil {
+		a.DevToken = func() (string, error) { return devToken(), nil }
+	}
+	return a
 }
 
 // defaultHTTPClient backs the production path (a.HTTPClient nil). It carries a
@@ -148,14 +150,12 @@ func (a *Adapter) Execute(ctx context.Context, inv *dispatch.Invocation, rv *dis
 		return nil, errors.New("googleads adapter: missing OAuth token (run `gum login --service googleads` to authorize the adwords scope)")
 	}
 	devTok := ""
-	if a.DevTokenErr != nil {
-		tok, terr := a.DevTokenErr()
+	if a.DevToken != nil {
+		tok, terr := a.DevToken()
 		if terr != nil {
 			return nil, terr
 		}
 		devTok = strings.TrimSpace(tok)
-	} else if a.DevToken != nil {
-		devTok = strings.TrimSpace(a.DevToken())
 	}
 	if devTok == "" {
 		return nil, errors.New("googleads adapter: missing developer token (run `gum auth use-ads-developer-token`, or set GUM_GOOGLE_ADS_DEVELOPER_TOKEN)")

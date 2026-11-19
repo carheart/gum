@@ -301,7 +301,7 @@ func doctorAuthFromKeyring(ctx context.Context, kb auth.KeyringBackend, profile 
 				check: doctorCheckResult{
 					Name:    "auth",
 					OK:      true,
-					Summary: fmt.Sprintf("API key present in %s for profile %q", keyringStoreLabel(kb), profile),
+					Summary: fmt.Sprintf("API key present in %s for profile %q", auth.StoreLabel(kb), profile),
 				},
 			}
 			return
@@ -313,11 +313,12 @@ func doctorAuthFromKeyring(ctx context.Context, kb auth.KeyringBackend, profile 
 	case res := <-ch:
 		return res.check, res.done
 	case <-ctx.Done():
+		label := auth.StoreLabel(kb)
 		return doctorCheckResult{
 			Name:    "auth",
 			OK:      false,
-			Summary: keyringStoreLabel(kb) + " lookup timed out",
-			Hint:    keyringStoreLabel(kb) + " lookup timed out; set GUM_API_KEY or GUM_SERVICE_ACCOUNT_KEY for non-interactive environments",
+			Summary: label + " lookup timed out",
+			Hint:    label + " lookup timed out; set GUM_API_KEY or GUM_SERVICE_ACCOUNT_KEY for non-interactive environments",
 		}, false
 	}
 }

@@ -20,10 +20,14 @@ import (
 // app by running its CLI: `keys get|set --replace|remove <app>/<name>`. The
 // secret value travels on stdin only, never in argv, environment or logs.
 //
-// Keys names are [a-z][a-z0-9_-]{0,40} and values are 8..1024 printable ASCII
-// characters (contract taken from FR-11 of the 134 requirements, not checked
-// against the real Keys CLI, which is not in this checkout). gum keys contain
-// dots and values are JSON blobs, so:
+// Keys names are [a-z][a-z0-9_-]{0,40} (NAME_RE) and values are 8..1024
+// printable ASCII characters without space (VALUE_RE), the verbs are get, set
+// [--replace] and remove, and an absent key exits 3. Source: the real CLI code,
+// apps/keys/src/names.mjs, cli.mjs and errors.mjs of the AI Wiki mono
+// repository, read on 2026-11-19. FR-11 of the 134 requirements records only
+// the verbs, --replace, exit 3 and the 1024 cap. The CLI was read, not run: no
+// recorded live probe backs the contract yet (the tests use a stub). gum keys
+// contain dots and values are JSON blobs, so:
 //   - the gum key maps to a Keys name deterministically (keysName: readable
 //     prefix plus a hash of the whole key, so two keys never collide);
 //   - the value is base64url-encoded behind a fixed prefix and split into
@@ -43,8 +47,9 @@ import (
 // files, so both are inside the boundary; the path is checked, not trusted.
 //
 // Timeouts: one deadline covers a whole Get, Set or Delete (every chunk call
-// shares it). A timed-out child is killed, so nothing is left running and
-// this backend does not latch like the OS keychain wrapper does.
+// shares it). The direct child of a timed-out call is killed; a grandchild it
+// forked may outlive the call (WaitDelay only bounds the wait for its pipe).
+// This backend does not latch like the OS keychain wrapper does.
 type KeysKeyring struct {
 	app  string
 	mode keyringMode
@@ -101,8 +106,9 @@ func keysUnavailable(op string, cause error) *AuthError {
 	}
 }
 
-// KeysBinEnv names the absolute path of the keys launcher. When set it is used
-// as is (no PATH lookup, no fallback); when unset `keys` is looked up on PATH.
+// KeysBinEnv names the absolute path of the keys launcher. When set and
+// non-empty it is used as is (no PATH lookup, no fallback); when unset or empty
+// `keys` is looked up on PATH.
 const KeysBinEnv = "GUM_KEYS_BIN"
 
 // resolveBin returns the keys executable: GUM_KEYS_BIN when set (it must be an

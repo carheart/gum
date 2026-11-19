@@ -37,12 +37,34 @@ func bypassesIn(t *testing.T, filename string, src any) []string {
 	// (`f := auth.NewOSKeyring`) that would build the OS keyring later.
 	handled := map[ast.Node]bool{}
 	isCtor := func(name string) bool { return name == "NewOSKeyring" || name == "NewBestEffortOSKeyring" }
+	// osKeyringType reports whether e names the OSKeyring type (pointer or
+	// package-qualified included).
+	osKeyringType := func(e ast.Expr) bool {
+		if st, ok := e.(*ast.StarExpr); ok {
+			e = st.X
+		}
+		switch tt := e.(type) {
+		case *ast.Ident:
+			return tt.Name == "OSKeyring"
+		case *ast.SelectorExpr:
+			return tt.Sel.Name == "OSKeyring"
+		}
+		return false
+	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch x := n.(type) {
+		case *ast.ValueSpec:
+			// `var kb auth.OSKeyring` is a zero OS keyring that skips the selector.
+			if x.Type != nil && osKeyringType(x.Type) {
+				out = append(out, fset.Position(x.Pos()).String()+": OSKeyring variable")
+			}
 		case *ast.FuncDecl:
 			handled[x.Name] = true
 		case *ast.CallExpr:
 			handled[x.Fun] = true
+			if id, ok := x.Fun.(*ast.Ident); ok && id.Name == "new" && len(x.Args) == 1 && osKeyringType(x.Args[0]) {
+				out = append(out, fset.Position(x.Pos()).String()+": new(OSKeyring)")
+			}
 			if sel, ok := x.Fun.(*ast.SelectorExpr); ok {
 				handled[sel.Sel] = true
 			}
@@ -101,11 +123,14 @@ func f() {
 	g := auth.NewOSKeyring
 	h := NewBestEffortOSKeyring
 	_, _ = g, h
+	var kb auth.OSKeyring
+	p := new(auth.OSKeyring)
+	_, _ = kb, p
 }
 `
 	got := bypassesIn(t, "planted.go", src)
-	if len(got) != 7 {
-		t.Fatalf("scanner found %d of 7 planted bypasses: %v", len(got), got)
+	if len(got) != 9 {
+		t.Fatalf("scanner found %d of 9 planted bypasses: %v", len(got), got)
 	}
 	if clean := bypassesIn(t, "clean.go", "package p\nfunc f() { _ = auth.NewKeyring() }\n"); len(clean) != 0 {
 		t.Fatalf("false positive: %v", clean)

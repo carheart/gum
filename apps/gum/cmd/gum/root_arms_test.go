@@ -161,8 +161,8 @@ func TestGoogleAdsDevTokenReadsTheProfileKeyring(t *testing.T) {
 	if !ok {
 		t.Fatalf("googleads.search adapter type=%T; want *googleads.Adapter", adapterMap["googleads.search"])
 	}
-	if got := gads.DevToken(); got != "tok-work" {
-		t.Errorf("DevToken()=%q; want the token stored under the work profile", got)
+	if got, err := gads.DevToken(); err != nil || got != "tok-work" {
+		t.Errorf("DevToken()=%q, %v; want the token stored under the work profile", got, err)
 	}
 }
 

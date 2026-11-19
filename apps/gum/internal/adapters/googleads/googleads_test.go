@@ -442,10 +442,10 @@ func TestArgCoercion(t *testing.T) {
 
 // A secret-store error from the developer-token hook is returned as is, not
 // reported as a missing token (a wrong backend setting must not hide).
-func TestGoogleAdsDevTokenErrIsReturned(t *testing.T) {
+func TestGoogleAdsDevTokenErrorIsReturned(t *testing.T) {
 	sentinel := errors.New("named store error")
 	adapter := NewAdapter(nil)
-	adapter.DevTokenErr = func() (string, error) { return "", sentinel }
+	adapter.DevToken = func() (string, error) { return "", sentinel }
 	_, err := adapter.Execute(context.Background(),
 		&dispatch.Invocation{Args: map[string]any{"customerId": "1234567890", "keywords": []any{"x"}}},
 		rvFor("generateKeywordIdeas"),
@@ -454,7 +454,7 @@ func TestGoogleAdsDevTokenErrIsReturned(t *testing.T) {
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("err = %v; want the store error", err)
 	}
-	adapter.DevTokenErr = func() (string, error) { return "", nil }
+	adapter.DevToken = func() (string, error) { return "", nil }
 	if _, err := adapter.Execute(context.Background(),
 		&dispatch.Invocation{Args: map[string]any{"customerId": "1234567890", "keywords": []any{"x"}}},
 		rvFor("generateKeywordIdeas"),

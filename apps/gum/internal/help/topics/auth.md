@@ -25,6 +25,11 @@ GUM resolves credentials at dispatch time from the resolved catalog variant's
 | `service_account_key` | `GUM_SERVICE_ACCOUNT_KEY` path.                           |
 | `adc`                 | Whatever the standard ADC library resolves.               |
 
+By default secrets live in the OS keychain. This fork can store them in the AI
+Wiki Keys app instead: set `GUM_KEYRING_BACKEND=keys` and `GUM_KEYS_APP=<app id>`
+(optional `GUM_KEYS_BIN=<absolute path of the keys launcher>`). Any other
+`GUM_KEYRING_BACKEND` value is an error, never a fallback to the OS keychain.
+
 GUM never prints client secrets, refresh tokens, API keys, or access tokens in
 status output.
 

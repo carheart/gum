@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,11 @@ echo "$*" >> "$D/argv.log"
 f="$D/store/$(printf %s "$2" | tr / _)"
 [ -n "$KEYS_STUB_LEAK_HOME" ] && echo leak > "$HOME/leaked"
 printf %s "$2" | grep -Eq '^[a-z][a-z0-9-]{0,40}/[a-z][a-z0-9_-]{0,40}$' || exit 1
+# HANG: block until killed; exec leaves no child behind. GRANDCHILD: a child
+# that outlives the killed shell and keeps stdout open (its pid is recorded so
+# the test can end it). SLEEP (below): a slow call that then completes.
+[ -n "$KEYS_STUB_HANG" ] && exec sleep "$KEYS_STUB_HANG"
+[ -n "$KEYS_STUB_GRANDCHILD" ] && { sleep "$KEYS_STUB_GRANDCHILD" & echo $! > "$D/grandchild.pid"; wait; }
 case "$1" in
 get)
   [ -f "$f" ] || exit 3
@@ -33,6 +39,7 @@ get)
   [ -n "$KEYS_STUB_FAIL" ] && exit "$KEYS_STUB_FAIL"
   cat "$f" ;;
 set)
+  [ -n "$KEYS_STUB_SLEEP" ] && sleep "$KEYS_STUB_SLEEP"
   [ -n "$KEYS_STUB_FAIL" ] && exit "$KEYS_STUB_FAIL"
   [ -n "$KEYS_STUB_SET_FAIL_ID" ] && [ "$2" = "$KEYS_STUB_SET_FAIL_ID" ] && exit 5
   cat > "$D/in.tmp"
@@ -46,18 +53,23 @@ set)
   echo "SET $2" >> "$D/order.log" ;;
 remove)
   [ -f "$f" ] || exit 3
+  [ -n "$KEYS_STUB_SLEEP" ] && sleep "$KEYS_STUB_SLEEP"
   [ -n "$KEYS_STUB_REMOVE_FAIL" ] && exit "$KEYS_STUB_REMOVE_FAIL"
   rm "$f" ;;
 *) exit 1 ;;
 esac
 `
 
+// hangGuard is the one generous wall-clock limit of the timeout tests: it only
+// proves a call did not hang, never how close to its bound it returned.
+const hangGuard = 10 * time.Second
+
 type keysStub struct{ dir string }
 
 func newKeysStub(t *testing.T) *keysStub {
 	t.Helper()
 	if runtime.GOOS == "windows" {
-		t.Skip("the keys stub is a POSIX sh script; the Keys CLI contract is proven by the live probe")
+		t.Skip("the keys stub is a POSIX sh script; no recorded live probe against the real Keys CLI exists; gum releases and CI build only linux and darwin")
 	}
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "bin")
@@ -388,17 +400,45 @@ func TestKeysKeyringNamedErrorsAndNoFallback(t *testing.T) {
 		if err := kb.Set("gum.api_key.x", "secret-value-1"); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("KEYS_STUB_SLEEP", "5")
+		t.Setenv("KEYS_STUB_HANG", "30")
 		t.Setenv(keyringTimeoutEnv, "300ms")
 		start := time.Now()
 		_, err := kb.Get("gum.api_key.x")
 		if !errors.Is(err, ErrKeychainTimeout) {
 			t.Fatalf("got %v", err)
 		}
-		// The stub's `sleep` child keeps stdout open after the shell is killed:
-		// without a wait delay Run would block for the full 5 s.
-		if d := time.Since(start); d > 2*time.Second {
-			t.Fatalf("a timed-out call took %s; the bound is 300ms", d)
+		// Hang guard only (the stub would block 30 s): not a timing assertion.
+		if d := time.Since(start); d > hangGuard {
+			t.Fatalf("a timed-out call took %s; it hung", d)
+		}
+	})
+	t.Run("timeout with a grandchild holding the pipe", func(t *testing.T) {
+		s := newKeysStub(t)
+		kb := testKeys("app-a")
+		if err := kb.Set("gum.api_key.x", "secret-value-1"); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("KEYS_STUB_GRANDCHILD", "8")
+		t.Setenv(keyringTimeoutEnv, "300ms")
+		// End the grandchild when the test ends (it is not ours to leave).
+		t.Cleanup(func() {
+			if b, err := os.ReadFile(filepath.Join(s.dir, "grandchild.pid")); err == nil {
+				if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+					if p, err := os.FindProcess(pid); err == nil {
+						_ = p.Kill()
+					}
+				}
+			}
+		})
+		start := time.Now()
+		_, err := kb.Get("gum.api_key.x")
+		if !errors.Is(err, ErrKeychainTimeout) {
+			t.Fatalf("got %v", err)
+		}
+		// Without the wait delay Run blocks for the grandchild's full 8 s; the
+		// guard is below that and well above the 250 ms delay.
+		if d := time.Since(start); d > 5*time.Second {
+			t.Fatalf("a killed call waited %s for a grandchild holding the pipe", d)
 		}
 	})
 	heads := []string{"", "not-a-gum-head", "12", "gumkeys-v1-n0", "gumkeys-v1-n33", "gumkeys-v1-n999999", "gumkeys-v1-nx", "gumkeys-v1-n-1"}
@@ -453,6 +493,7 @@ func TestSelectKeyring(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv(KeyringBackendEnv, c.backend)
 			t.Setenv(KeysAppEnv, c.app)
+			wantMode := map[string]keyringMode{"NewKeyring": keyringInteractive, "NewBestEffortKeyring": keyringBestEffort}
 			interactive, bestEffort := NewKeyring(), NewBestEffortKeyring()
 			for label, kb := range map[string]KeyringBackend{"NewKeyring": interactive, "NewBestEffortKeyring": bestEffort} {
 				switch c.kind {
@@ -461,7 +502,7 @@ func TestSelectKeyring(t *testing.T) {
 					if !ok {
 						t.Fatalf("%s returned %T, want *OSKeyring", label, kb)
 					}
-					if want := map[string]keyringMode{"NewKeyring": keyringInteractive, "NewBestEffortKeyring": keyringBestEffort}[label]; o.mode != want {
+					if want := wantMode[label]; o.mode != want {
 						t.Fatalf("%s mode %v, want %v", label, o.mode, want)
 					}
 				case "keys":
@@ -469,7 +510,7 @@ func TestSelectKeyring(t *testing.T) {
 					if !ok {
 						t.Fatalf("%s returned %T, want *KeysKeyring", label, kb)
 					}
-					if want := map[string]keyringMode{"NewKeyring": keyringInteractive, "NewBestEffortKeyring": keyringBestEffort}[label]; k.mode != want {
+					if want := wantMode[label]; k.mode != want {
 						t.Fatalf("%s mode %v, want %v", label, k.mode, want)
 					}
 				case "fail":

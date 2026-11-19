@@ -55,17 +55,19 @@ esac
 	return dir
 }
 
-func TestKeyringStoreLabel(t *testing.T) {
+func TestStoreLabelNamesTheSelectedBackend(t *testing.T) {
+	keyringlib.MockInit()
+	t.Cleanup(keyringlib.MockInit)
 	t.Setenv(auth.KeyringBackendEnv, "")
-	if got := keyringStoreLabel(auth.NewKeyring()); got != "OS keychain" {
+	if got := auth.StoreLabel(auth.NewKeyring()); got != "OS keychain" {
 		t.Errorf("os: %q", got)
 	}
 	useKeysStubBackend(t)
-	if got := keyringStoreLabel(auth.NewKeyring()); got != "the AI Wiki Keys store" {
+	if got := auth.StoreLabel(auth.NewKeyring()); got != "the AI Wiki Keys store" {
 		t.Errorf("keys: %q", got)
 	}
 	t.Setenv(auth.KeysAppEnv, "")
-	if got := keyringStoreLabel(auth.NewKeyring()); got != "the configured keyring" {
+	if got := auth.StoreLabel(auth.NewKeyring()); got != "the configured keyring" {
 		t.Errorf("misconfigured: %q", got)
 	}
 }
@@ -103,6 +105,8 @@ func TestAuthUseSecretVerbsNameTheSelectedStore(t *testing.T) {
 			}
 		})
 		t.Run(name+" failure under keys", func(t *testing.T) {
+			keyringlib.MockInitWithError(errors.New("os keychain must not be reached"))
+			t.Cleanup(keyringlib.MockInit)
 			useKeysStubBackend(t)
 			t.Setenv("KEYS_STUB_FAIL_SET", "1")
 			_, err := run(t)
@@ -146,6 +150,9 @@ func TestDoctorAuthNamesTheSelectedStore(t *testing.T) {
 // used to report a missing developer token.
 func TestDefaultAdaptersGoogleAdsSurfacesSelectorError(t *testing.T) {
 	isolatedHome(t)
+	// The control arm below reads the OS keychain path: a mock stands in.
+	keyringlib.MockInit()
+	t.Cleanup(keyringlib.MockInit)
 	t.Setenv(auth.EnvGoogleAdsDeveloperToken, "env-tok")
 	t.Setenv(auth.KeyringBackendEnv, "keys") // GUM_KEYS_APP forgotten
 	adapterMap, _ := defaultAdapters("work")
@@ -153,12 +160,12 @@ func TestDefaultAdaptersGoogleAdsSurfacesSelectorError(t *testing.T) {
 	if !ok {
 		t.Fatalf("adapter type %T", adapterMap["googleads.search"])
 	}
-	if _, err := gads.DevTokenErr(); !errors.Is(err, auth.ErrKeyringMisconfigured) {
-		t.Fatalf("DevTokenErr err = %v; want the selector error", err)
+	if _, err := gads.DevToken(); !errors.Is(err, auth.ErrKeyringMisconfigured) {
+		t.Fatalf("DevToken err = %v; want the selector error", err)
 	}
 	// Control: with the setting fixed the env token is returned.
 	t.Setenv(auth.KeyringBackendEnv, "")
-	if tok, err := gads.DevTokenErr(); err != nil || tok != "env-tok" {
+	if tok, err := gads.DevToken(); err != nil || tok != "env-tok" {
 		t.Fatalf("control: (%q, %v)", tok, err)
 	}
 }

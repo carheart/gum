@@ -57,17 +57,11 @@ func TestLookupDeveloperTokenStillFallsBackWhenTheKeychainIsDown(t *testing.T) {
 	// Control for the test above: a failing keychain (not a bad setting) keeps
 	// the documented env-var fallback.
 	t.Setenv(EnvGoogleAdsDeveloperToken, "env-tok")
-	got, err := LookupDeveloperToken(failingKeyring{}, "default")
+	got, err := LookupDeveloperToken(errKeyring{getErr: errors.New("locked")}, "default")
 	if got != "env-tok" || err != nil {
 		t.Fatalf("got (%q, %v); want env-tok", got, err)
 	}
 }
-
-type failingKeyring struct{}
-
-func (failingKeyring) Get(string) (string, error) { return "", errors.New("locked") }
-func (failingKeyring) Set(string, string) error   { return errors.New("locked") }
-func (failingKeyring) Delete(string) error        { return errors.New("locked") }
 
 func TestAPIKeyResolverSurfacesSelectorError(t *testing.T) {
 	t.Setenv(EnvAPIKeyVar, "env-key")
@@ -77,7 +71,7 @@ func TestAPIKeyResolverSurfacesSelectorError(t *testing.T) {
 		t.Fatalf("got %v; want the selector error, not AUTH_API_KEY_MISSING or the env key", err)
 	}
 	// Control: with the setting fixed and the keychain down, the env key is used.
-	r := &APIKeyResolver{Keyring: failingKeyring{}}
+	r := &APIKeyResolver{Keyring: errKeyring{getErr: errors.New("locked")}}
 	r.Lookup = r.defaultLookup
 	creds, err := r.Resolve(t.Context(), nil)
 	if err != nil || creds.APIKey != "env-key" {
@@ -94,36 +88,76 @@ func TestKeysKeyringBestEffortUsesTheShortBound(t *testing.T) {
 	}
 	t.Setenv(KeyringBackendEnv, "keys")
 	t.Setenv(KeysAppEnv, "app-a")
-	t.Setenv("KEYS_STUB_SLEEP", "3")
+	// The call blocks until killed. With the interactive bound raised to 60 s
+	// it would block far past the hang guard unless the short cap applies.
+	t.Setenv("KEYS_STUB_HANG", "30")
 	t.Setenv(keyringTimeoutEnv, "60s")
 	start := time.Now()
 	_, err := NewBestEffortKeyring().Get(fixKey)
 	if !errors.Is(err, ErrKeychainTimeout) {
 		t.Fatalf("got %v; want the short-bound timeout", err)
 	}
-	if d := time.Since(start); d > 2800*time.Millisecond {
-		t.Fatalf("best-effort call took %s; the cap is %s", d, bestEffortKeyringTimeout)
+	if d := time.Since(start); d > hangGuard {
+		t.Fatalf("best-effort call hung for %s", d)
 	}
 }
 
-// F-5: one deadline covers every chunk call of a Get.
+// keysCalls counts the stub calls of one verb (argv.log: "<verb> <id> ...").
+func keysCalls(s *keysStub, t *testing.T, verb string) int {
+	t.Helper()
+	n := 0
+	for _, line := range strings.Split(strings.TrimSpace(s.read(t, "argv.log")), "\n") {
+		if strings.HasPrefix(line, verb+" ") {
+			n++
+		}
+	}
+	return n
+}
+
+// F-5: one deadline covers every call of a Get, a Set and a Delete. Each stub
+// call sleeps 0.4 s against a 1 s bound, so every single call fits the bound
+// and a per-call timeout would never fire; the whole operation does not fit.
+// Asserted: the timeout error and that the calls stopped early (counts, not
+// elapsed time); the hang guard is the only wall-clock limit.
 func TestKeysKeyringOneDeadlineAcrossChunkCalls(t *testing.T) {
-	newKeysStub(t)
-	kb := testKeys("app-a")
-	if err := kb.Set(fixKey, randPrintable(3*keysChunkRaw, 31)); err != nil {
-		t.Fatal(err)
+	const chunks = 3
+	value := randPrintable(chunks*keysChunkRaw, 31)
+	cases := []struct {
+		name, verb string
+		prepare    bool // store the value first
+		op         func(kb *KeysKeyring) error
+		allCalls   int // calls of that verb if no deadline cut the operation short
+	}{
+		{"Get", "get", true, func(kb *KeysKeyring) error { _, err := kb.Get(fixKey); return err }, 1 + chunks},
+		{"Set", "set", false, func(kb *KeysKeyring) error { return kb.Set(fixKey, value) }, chunks + 1},
+		{"Delete", "remove", true, func(kb *KeysKeyring) error { return kb.Delete(fixKey) }, chunks + 1},
 	}
-	// Head + 3 chunks = 4 calls of 0.4 s each: every call fits the 1 s bound,
-	// the whole Get (1.6 s) does not.
-	t.Setenv("KEYS_STUB_SLEEP", "0.4")
-	t.Setenv(keyringTimeoutEnv, "1s")
-	start := time.Now()
-	_, err := kb.Get(fixKey)
-	if !errors.Is(err, ErrKeychainTimeout) {
-		t.Fatalf("got %v; want one shared deadline to expire", err)
-	}
-	if d := time.Since(start); d > 1400*time.Millisecond {
-		t.Fatalf("Get took %s; one 1 s deadline must cover all chunk calls", d)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := newKeysStub(t)
+			kb := testKeys("app-a")
+			if c.prepare {
+				if err := kb.Set(fixKey, value); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Remove(filepath.Join(s.dir, "argv.log")); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			t.Setenv("KEYS_STUB_SLEEP", "0.4")
+			t.Setenv(keyringTimeoutEnv, "1s")
+			start := time.Now()
+			err := c.op(kb)
+			if !errors.Is(err, ErrKeychainTimeout) {
+				t.Fatalf("got %v; want one shared deadline to expire", err)
+			}
+			if got := keysCalls(s, t, c.verb); got == 0 || got >= c.allCalls {
+				t.Fatalf("%s calls = %d; want 1..%d (the deadline must cut the operation short)", c.verb, got, c.allCalls-1)
+			}
+			if d := time.Since(start); d > hangGuard {
+				t.Fatalf("%s hung for %s", c.name, d)
+			}
+		})
 	}
 }
 
@@ -301,8 +335,10 @@ func TestSecretLeakCheckSeesALeakyStub(t *testing.T) {
 	}
 }
 
+// A developer-shell guard: it fails only when the shell sets one of the
+// ambient variables and TestMain's Unsetenv loop did not clear it.
 func TestAmbientKeysEnvIsClearedForTheSuite(t *testing.T) {
-	for _, k := range []string{KeyringBackendEnv, KeysAppEnv, KeysBinEnv} {
+	for _, k := range ambientKeysEnv {
 		if v, ok := os.LookupEnv(k); ok {
 			t.Errorf("%s=%q leaked into the test process", k, v)
 		}

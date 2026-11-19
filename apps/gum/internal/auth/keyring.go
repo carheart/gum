@@ -279,9 +279,20 @@ func KeyringConfigError(kb KeyringBackend) error {
 	return nil
 }
 
+// storeLabeler is the optional interface of a backend that names its store. A
+// backend without it is reported as the OS keychain, so every backend added
+// next to the OS keychain must implement it: the assertions below fail the
+// build when one loses it.
+type storeLabeler interface{ StoreLabel() string }
+
+var (
+	_ storeLabeler = (*KeysKeyring)(nil)
+	_ storeLabeler = failedKeyring{}
+)
+
 // StoreLabel names the store a backend writes to, for user-facing messages.
 func StoreLabel(kb KeyringBackend) string {
-	if l, ok := kb.(interface{ StoreLabel() string }); ok {
+	if l, ok := kb.(storeLabeler); ok {
 		return l.StoreLabel()
 	}
 	return "OS keychain"

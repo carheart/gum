@@ -409,12 +409,20 @@ gum is licensed under the MIT License. See [LICENSE](LICENSE).
 
 ## Fork note: Keys keyring backend
 
-This fork adds one secret-store backend and one selector. The only other differences from upstream are the
-call sites that build the keyring, which use the selector instead of the OS keychain directly
-(`apps/gum/cmd/gum/{auth,auth_logout,canary,doctor,jit_auth,plugin,plugin_token,root,scope_upgrade_login}.go`,
-`apps/gum/internal/auth/{composite,strategy_api_key,vault}.go`, `apps/gum/internal/plugins/setup.go`), the store
-name in the `auth use-*` and `doctor` messages, and one optional field on the Google Ads adapter
-(`DevTokenErr`) so a wrong backend setting is reported instead of "missing developer token".
+This fork adds one secret-store backend and one selector. The other differences from upstream are wider than
+"backend only", and are listed here so a diff against upstream is expected to show them:
+- call sites that build the keyring use the selector instead of the OS keychain directly
+  (`apps/gum/cmd/gum/{auth,auth_logout,canary,doctor,jit_auth,plugin,plugin_token,root,scope_upgrade_login}.go`,
+  `apps/gum/internal/auth/{composite,strategy_api_key,vault}.go`, `apps/gum/internal/plugins/setup.go`);
+- the store name in the `auth use-*` and `doctor` messages (`StoreLabel` in `internal/auth/keyring.go`);
+- `auth.LookupDeveloperToken` now returns `(string, error)` (`internal/auth/developer_token.go`), and the API key
+  resolver (`internal/auth/strategy_api_key.go`) returns the selector's error, so a wrong backend setting is not
+  hidden by the env fallback (a down keychain still falls back);
+- the Google Ads adapter's `DevToken` hook is `func() (string, error)` (`internal/adapters/googleads/googleads.go`,
+  wired in `cmd/gum/root.go`; `NewAdapter` keeps its signature), so the error is reported instead of "missing
+  developer token";
+- `gum help auth` names the setting (`internal/help/topics/auth.md`).
+The FR-14 requirement of "backend, setting and tests only" is waived for these paths (ruling of the orchestrator).
 `GUM_KEYRING_BACKEND` unset keeps the OS keychain. `GUM_KEYRING_BACKEND=keys` with
 `GUM_KEYS_APP=<app id>` stores every secret in the AI Wiki Keys app by running `keys get|set|remove <app>/<name>`
 (value on stdin only, chunked and encoded to fit Keys' 1024-character values). Any other value is an error, never a
